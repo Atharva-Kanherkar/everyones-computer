@@ -58,6 +58,7 @@ export class Room {
   private skip: AbortController | undefined
   private broadcastTimer: NodeJS.Timeout | undefined
   private historyFile: string
+  private spend = { day: '', usd: 0 }
 
   constructor() {
     this.historyFile = path.join(config.dataDir, 'rounds.json')
@@ -166,8 +167,21 @@ export class Room {
 
   // --- loop ----------------------------------------------------------------
 
+  private overBudget() {
+    const day = new Date().toISOString().slice(0, 10)
+    if (this.spend.day !== day) this.spend = { day, usd: 0 }
+    return this.spend.usd >= config.dailyBudgetUsd
+  }
+
   private tick() {
     if (this.phase !== 'voting' || this.paused) return
+    if (this.overBudget()) {
+      if (this.endsAt !== -1) {
+        console.log(`[budget] $${this.spend.usd.toFixed(2)} spent today, pausing rounds until tomorrow (UTC)`)
+        this.setPhase('voting', -1)
+      }
+      return
+    }
     const now = Date.now()
     if (this.suggestions.size > 0 && this.endsAt && now >= this.endsAt) {
       const winner = [...this.suggestions.values()].sort(
@@ -240,7 +254,10 @@ export class Room {
 
     await new Promise((r) => setTimeout(r, 800))
     await this.snap(path.join(dir, 'after.jpg'))
-    const full: RoundResult = { roundId, instruction, autoPicked, startedAt, endedAt: Date.now(), ...result }
+    this.overBudget()
+    this.spend.usd += (result as { costUsd?: number }).costUsd ?? 0
+    const { costUsd: _cost, ...rest } = result as typeof result & { costUsd?: number }
+    const full: RoundResult = { roundId, instruction, autoPicked, startedAt, endedAt: Date.now(), ...rest }
     this.history.push(full)
     if (this.history.length > 5000) this.history.shift()
     await writeFile(this.historyFile, JSON.stringify(this.history)).catch(() => {})

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "",
+  "outputDirectory": "public",
+  "rewrites": [
+    { "source": "/r/:path*", "destination": "/api/proxy?path=/r/:path*" },
+    { "source": "/live.jpg", "destination": "/api/proxy?path=/live.jpg" },
+    { "source": "/api/rounds", "destination": "/api/proxy?path=/api/rounds" }
+  ],
+  "functions": {
+    "api/*.js": { "maxDuration": 120 }
+  }
+}

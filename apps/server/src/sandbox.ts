@@ -6,8 +6,10 @@ export interface ComputerAction {
   [key: string]: unknown
 }
 
+const auth: Record<string, string> = config.controlToken ? { 'x-control-token': config.controlToken } : {}
+
 async function get(path: string, timeoutMs = 15_000): Promise<Buffer> {
-  const res = await fetch(config.sandboxUrl + path, { signal: AbortSignal.timeout(timeoutMs) })
+  const res = await fetch(config.sandboxUrl + path, { headers: auth, signal: AbortSignal.timeout(timeoutMs) })
   if (!res.ok) throw new Error(`sandbox ${path}: ${res.status} ${await res.text()}`)
   return Buffer.from(await res.arrayBuffer())
 }
@@ -30,7 +32,7 @@ export const sandbox = {
   async act(action: ComputerAction): Promise<void> {
     const res = await fetch(config.sandboxUrl + '/action', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...auth },
       body: JSON.stringify(action),
       signal: AbortSignal.timeout(70_000),
     })

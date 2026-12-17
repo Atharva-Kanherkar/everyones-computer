@@ -55,7 +55,8 @@ const esc = (s: string) =>
 
 function publicBase(req: IncomingMessage) {
   const proto = String(req.headers['x-forwarded-proto'] ?? 'http').split(',')[0]
-  return `${proto}://${req.headers.host ?? 'localhost'}`
+  const host = String(req.headers['x-ec-public-host'] ?? req.headers['x-forwarded-host'] ?? req.headers.host ?? 'localhost').split(',')[0]
+  return `${proto}://${host}`
 }
 
 const OUTCOME: Record<RoundResult['outcome'], string> = {
@@ -146,8 +147,10 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 })
 
 wss.on('connection', (ws, req) => {
   sockets.add(ws)
+  // The page may live on another origin (Vercel), so it sends its id as ?cid=
+  const cid = new URL(req.url ?? '/', 'http://x').searchParams.get('cid')
   const viewer: Viewer = {
-    clientId: cookieId(req) ?? randomUUID(),
+    clientId: (cid && /^[a-zA-Z0-9-]{8,64}$/.test(cid) ? cid : undefined) ?? cookieId(req) ?? randomUUID(),
     ip: clientIp(req),
     send: (msg: ServerMessage) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg))

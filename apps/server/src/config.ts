@@ -20,6 +20,7 @@ export const config = {
   dataDir: process.env.DATA_DIR ?? './data',
   webDir: process.env.WEB_DIR ?? '../web/public',
   sandboxUrl: process.env.SANDBOX_URL ?? 'http://sandbox:7070',
+  controlToken: process.env.CONTROL_TOKEN ?? '',
   adminToken: process.env.ADMIN_TOKEN ?? '',
 
   // Model. "openai" uses the Responses API computer tool. "mock" moves the
@@ -47,6 +48,11 @@ export const config = {
   suggestionsPerMinute: num('SUGGESTIONS_PER_MINUTE', 3),
   maxSuggestionLength: 140,
   maxSuggestionsPerRound: num('MAX_SUGGESTIONS_PER_ROUND', 50),
+
+  // Spend cap: rounds pause for the rest of the UTC day once model spend passes this
+  dailyBudgetUsd: num('DAILY_BUDGET_USD', 5),
+  priceInPerM: num('PRICE_IN_PER_M', 1), // gpt-6.1-terra list prices
+  priceOutPerM: num('PRICE_OUT_PER_M', 5),
 
   // Viewer video
   fps: num('FPS', 3),

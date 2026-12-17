@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 PORT = int(os.environ.get("CONTROL_PORT", "7070"))
+TOKEN = os.environ.get("CONTROL_TOKEN", "")  # required when the port is public
 W = int(os.environ.get("SCREEN_W", "1280"))
 H = int(os.environ.get("SCREEN_H", "800"))
 
@@ -112,11 +113,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def authorized(self):
+        return not TOKEN or self.headers.get("X-Control-Token", "") == TOKEN
+
     def do_GET(self):
         u = urlparse(self.path)
         try:
             if u.path == "/health":
                 return self.send(200, b"ok", "text/plain")
+            if not self.authorized():
+                return self.send(401, b"unauthorized", "text/plain")
             if u.path == "/screenshot":
                 return self.send(200, run("import", "-silent", "-window", "root", "png:-"), "image/png")
             if u.path == "/frame":
@@ -133,6 +139,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if urlparse(self.path).path != "/action":
             return self.send(404, b"not found", "text/plain")
+        if not self.authorized():
+            return self.send(401, b"unauthorized", "text/plain")
         try:
             n = int(self.headers.get("Content-Length", "0"))
             do_action(json.loads(self.rfile.read(n) or b"{}"))

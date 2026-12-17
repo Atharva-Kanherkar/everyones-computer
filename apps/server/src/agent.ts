@@ -15,6 +15,7 @@ export interface AgentRun {
   summary: string
   outcome: RoundOutcome
   steps: number
+  costUsd?: number
 }
 
 export interface AgentHooks {
@@ -118,10 +119,11 @@ async function runOpenAI(instruction: string, hooks: AgentHooks): Promise<AgentR
     const fallback = run.outcome === 'timeout' ? 'Ran out of time.' : run.summary || 'Done.'
     run.summary = await wrapUp(instruction, usage, run.outcome === 'timeout').catch(() => fallback)
   }
-  const cost = (usage.input * 1 + usage.output * 5) / 1e6 // gpt-6.1-terra list price
+  const cost = (usage.input * config.priceInPerM + usage.output * config.priceOutPerM) / 1e6
+  run.costUsd = cost
   console.log(
     `[agent] ${run.outcome} in ${Math.round((Date.now() - started) / 1000)}s, ${run.steps} moves, ${usage.calls} model calls, ` +
-      `${usage.input} in / ${usage.output} out tokens (~$${cost.toFixed(3)} at Terra prices)`,
+      `${usage.input} in / ${usage.output} out tokens (~$${cost.toFixed(3)})`,
   )
   return run
 }

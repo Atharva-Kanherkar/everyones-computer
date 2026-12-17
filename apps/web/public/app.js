@@ -12,10 +12,30 @@ let ws
 let round = null
 let lastFrameUrl
 let retry = 500
+let SERVER = '' // '' = same origin (local). On Vercel, /api/wake returns the server's URL.
 
-function connect() {
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  ws = new WebSocket(`${proto}://${location.host}/ws`)
+const cid = localStorage.getItem('ec-cid') || crypto.randomUUID()
+localStorage.setItem('ec-cid', cid)
+
+async function wake() {
+  try {
+    const res = await fetch('/api/wake', { cache: 'no-store' })
+    if (res.status === 404) return '' // served by the server itself
+    const body = await res.json()
+    if (!res.ok || !body.server) throw new Error(body.error || 'wake failed')
+    return body.server
+  } catch (e) {
+    offline.textContent = 'The computer is waking up… retrying'
+    await new Promise((r) => setTimeout(r, 4000))
+    return wake()
+  }
+}
+
+async function connect() {
+  offline.textContent = SERVER === '' && location.hostname !== 'localhost' ? 'Waking up the computer… (can take ~30s)' : 'Connecting…'
+  SERVER = await wake()
+  const base = SERVER || location.origin
+  ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws?cid=${encodeURIComponent(cid)}`)
   ws.binaryType = 'blob'
   ws.onopen = () => { retry = 500 }
   ws.onmessage = (ev) => {
@@ -25,6 +45,7 @@ function connect() {
   ws.onclose = () => {
     offline.textContent = 'Reconnecting…'
     offline.classList.remove('hidden')
+    SERVER = ''
     setTimeout(connect, retry)
     retry = Math.min(retry * 2, 8000)
   }
@@ -83,7 +104,11 @@ function renderRound() {
   form.querySelector('button').disabled = !voting
   input.disabled = !voting
 
-  if (r.phase === 'voting') {
+  if (r.phase === 'voting' && r.endsAt === -1) {
+    label.textContent = 'Out of AI budget for today'
+    hint.textContent = 'The computer is resting until tomorrow (UTC). Suggestions still count.'
+    nowbar.classList.add('hidden')
+  } else if (r.phase === 'voting') {
     label.textContent = `Vote · round #${r.roundId}`
     hint.textContent = r.endsAt
       ? 'Most votes wins. Then the AI does it, live.'
@@ -135,7 +160,7 @@ function renderSuggestions() {
 function tick() {
   const el = $('countdown')
   if (!round) return
-  if (round.phase === 'voting' && !round.endsAt) { el.textContent = '—'; return }
+  if (round.phase === 'voting' && (!round.endsAt || round.endsAt === -1)) { el.textContent = '—'; return }
   if (!round.endsAt || round.phase === 'paused') { el.textContent = ''; return }
   const s = Math.max(0, Math.ceil((round.endsAt - Date.now()) / 1000))
   el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
@@ -163,7 +188,7 @@ function card(r) {
   a.href = `/r/${r.roundId}`
   a.innerHTML = `<img loading="lazy" alt="">
     <div class="body"><div class="inst"></div><div class="sum"></div><div class="tag"></div></div>`
-  a.querySelector('img').src = `/r/${r.roundId}/after.jpg`
+  a.querySelector('img').src = `${SERVER}/r/${r.roundId}/after.jpg`
   a.querySelector('.inst').textContent = `“${r.instruction}”`
   a.querySelector('.sum').textContent = r.summary
   a.querySelector('.tag').textContent = `#${r.roundId} · ${r.steps} moves${r.autoPicked ? ' · AI picked' : ''}`
@@ -203,3 +228,6 @@ $('suggest').addEventListener('submit', (e) => {
 })
 
 connect()
+
+// On Vercel, ping /api/wake every minute so a sleeping computer gets woken up again
+setInterval(() => { if (SERVER) fetch('/api/wake', { cache: 'no-store' }).catch(() => {}) }, 60_000)
