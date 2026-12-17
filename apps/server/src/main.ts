@@ -8,10 +8,26 @@ import type { ClientMessage, RoundResult, ServerMessage } from '../../../package
 import { config } from './config.ts'
 import { Room, type Viewer } from './room.ts'
 import { sandbox } from './sandbox.ts'
+import { KIND_JPEG, VideoRelay, type VideoSink } from './video.ts'
 
 const room = new Room()
-const sockets = new Set<WebSocket>()
-let lastFrame: Buffer | undefined
+const video = new VideoRelay()
+const jpegSockets = new Set<WebSocket>() // browsers without WebCodecs
+const allSockets = new Set<WebSocket>()
+let lastJpeg: { buf: Buffer; at: number } | undefined
+
+/** A recent JPEG of the screen (for /live.jpg and JPEG viewers). */
+async function liveJpeg(maxAgeMs = 5000): Promise<Buffer | undefined> {
+  if (lastJpeg && Date.now() - lastJpeg.at < maxAgeMs) return lastJpeg.buf
+  try {
+    lastJpeg = { buf: await sandbox.frame(), at: Date.now() }
+  } catch {
+    // desktop restarting
+  }
+  return lastJpeg?.buf
+}
+
+const jpegMsg = (buf: Buffer) => Buffer.concat([Buffer.from([KIND_JPEG]), buf])
 
 // --- helpers ---------------------------------------------------------------
 
@@ -78,7 +94,7 @@ function roundPage(r: RoundResult, base: string) {
 <meta property="og:image" content="${esc(img)}"><meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="/style.css"></head>
 <body class="round-page"><main>
-<a class="brand" href="/">EVERYONE'S COMPUTER</a>
+<a class="brand" href="/"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="18" rx="3"/><rect x="12" y="25" width="8" height="3" rx="1"/></svg><span>EVERYONE'S COMPUTER</span></a>
 <p class="kicker">Round #${r.roundId} · ${OUTCOME[r.outcome]} · ${r.steps} moves${r.autoPicked ? ' · the AI picked this one' : ''}</p>
 <h1>${esc(title)}</h1>
 <p class="summary">${esc(r.summary)}</p>
@@ -114,19 +130,22 @@ const server = createServer(async (req, res) => {
   }
 
   if (p === '/live.jpg') {
-    return lastFrame ? send(res, 200, lastFrame, 'image/jpeg') : send(res, 503, 'no frame yet')
+    const jpg = await liveJpeg(15_000)
+    return jpg ? send(res, 200, jpg, 'image/jpeg', { 'cache-control': 'public, max-age=15' }) : send(res, 503, 'no frame yet')
   }
 
   if (p === '/api/rounds') return send(res, 200, JSON.stringify(room.recentHistory()), 'application/json')
 
-  const m = /^\/r\/(\d+)(?:\/(before|after)\.jpg)?$/.exec(p)
+  const m = /^\/r\/(\d+)(?:\/(before|after|thumb)\.jpg)?$/.exec(p)
   if (m) {
     const r = room.getRound(Number(m[1]))
     if (!r) return send(res, 404, 'no such round')
     if (m[2]) {
-      return sendFile(res, path.join(config.dataDir, 'rounds', String(r.roundId), `${m[2]}.jpg`), {
-        'cache-control': 'public, max-age=31536000, immutable',
-      })
+      const dir = path.join(config.dataDir, 'rounds', String(r.roundId))
+      let file = path.join(dir, `${m[2]}.jpg`)
+      // Rounds from before thumbnails existed only have after.jpg
+      if (m[2] === 'thumb') file = await stat(file).then(() => file, () => path.join(dir, 'after.jpg'))
+      return sendFile(res, file, { 'cache-control': 'public, max-age=31536000, immutable' })
     }
     return send(res, 200, roundPage(r, publicBase(req)), TYPES['.html'])
   }
@@ -146,9 +165,9 @@ const server = createServer(async (req, res) => {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 })
 
 wss.on('connection', (ws, req) => {
-  sockets.add(ws)
+  const params = new URL(req.url ?? '/', 'http://x').searchParams
   // The page may live on another origin (Vercel), so it sends its id as ?cid=
-  const cid = new URL(req.url ?? '/', 'http://x').searchParams.get('cid')
+  const cid = params.get('cid')
   const viewer: Viewer = {
     clientId: (cid && /^[a-zA-Z0-9-]{8,64}$/.test(cid) ? cid : undefined) ?? cookieId(req) ?? randomUUID(),
     ip: clientIp(req),
@@ -157,7 +176,30 @@ wss.on('connection', (ws, req) => {
     },
   }
   room.join(viewer)
-  if (lastFrame) ws.send(lastFrame, { binary: true })
+  allSockets.add(ws)
+
+  // Video: H.264 by default; JPEG snapshots for browsers that cannot decode it
+  let sink: VideoSink | undefined
+  if (params.get('v') === 'jpeg') {
+    jpegSockets.add(ws)
+    void liveJpeg().then((jpg) => jpg && ws.readyState === ws.OPEN && ws.send(jpegMsg(jpg), { binary: true }))
+  } else {
+    let needKey = true
+    sink = {
+      write: (msg, key) => {
+        if (ws.readyState !== ws.OPEN || (needKey && !key)) return false
+        // A viewer on a slow link drops frames until the next keyframe instead of falling behind
+        if (ws.bufferedAmount > 2 * 1024 * 1024) {
+          needKey = true
+          return false
+        }
+        needKey = false
+        ws.send(msg, { binary: true })
+        return true
+      },
+    }
+    video.add(sink)
+  }
 
   ws.on('message', (data, isBinary) => {
     if (isBinary) return
@@ -171,29 +213,31 @@ wss.on('connection', (ws, req) => {
     else if (msg.type === 'vote' && typeof msg.suggestionId === 'string') room.vote(viewer, msg.suggestionId)
   })
   ws.on('close', () => {
-    sockets.delete(ws)
+    allSockets.delete(ws)
+    jpegSockets.delete(ws)
+    if (sink) video.remove(sink)
     room.leave(viewer)
   })
 })
 
-// --- live frames -----------------------------------------------------------
+// --- JPEG fallback frames --------------------------------------------------
 
 let grabbing = false
 setInterval(async () => {
-  if (grabbing || sockets.size === 0) return
+  const targets = video.unsupported ? allSockets : jpegSockets
+  if (grabbing || targets.size === 0) return
   grabbing = true
   try {
-    lastFrame = await sandbox.frame()
-    for (const ws of sockets) {
-      // Skip viewers on slow connections instead of queueing frames
-      if (ws.readyState === ws.OPEN && ws.bufferedAmount < 512 * 1024) ws.send(lastFrame, { binary: true })
+    const jpg = await liveJpeg(0)
+    if (!jpg) return
+    const msg = jpegMsg(jpg)
+    for (const ws of targets) {
+      if (ws.readyState === ws.OPEN && ws.bufferedAmount < 1024 * 1024) ws.send(msg, { binary: true })
     }
-  } catch {
-    // sandbox restarting; try again next tick
   } finally {
     grabbing = false
   }
-}, Math.round(1000 / config.fps))
+}, Math.round(1000 / config.jpegFps))
 
 // --- start -----------------------------------------------------------------
 

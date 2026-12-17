@@ -48,6 +48,7 @@ and the server each run in a persistent [Vercel Sandbox](https://vercel.com/docs
 (`ec-desktop`, `ec-server`). Opening the page calls `/api/wake`, which resumes both if they are
 asleep. On the Hobby plan a sandbox session lasts at most 45 minutes; the page reconnects and
 wakes it again (files and round history persist, open windows do not).
+The desktop runs at 1440x900 on 4 vCPUs and streams H.264 to the server, which relays it to viewers.
 
 ```bash
 cd apps/vercel
@@ -57,6 +58,7 @@ node --env-file=.env.local --env-file=.env.deploy scripts/provision.mjs         
 node --env-file=.env.local --env-file=.env.deploy scripts/provision.mjs --update-server  # ship server changes
 node --env-file=.env.local --env-file=.env.deploy scripts/provision.mjs --restart-desktop
 sh scripts/sync-web.sh && vercel deploy --prod                                            # ship page changes
+node --env-file=.env.local scripts/exec.mjs ec-desktop 'tail /tmp/control.log'            # run a command in a sandbox
 ```
 
 Spend cap: rounds pause for the rest of the UTC day once model spend passes `DAILY_BUDGET_USD` (default $5).

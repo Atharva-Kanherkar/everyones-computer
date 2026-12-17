@@ -41,6 +41,7 @@ const ec = (f) => path.join(repo, 'apps/vercel/sandbox', f)
 async function desktopFiles(sbx) {
   await sbx.writeFiles([
     { path: '/vercel/sandbox/ec/control.py', content: await readFile(path.join(repo, 'services/sandbox/rootfs/opt/ec/control.py')) },
+    { path: '/vercel/sandbox/ec/desktop-look.sh', content: await readFile(path.join(repo, 'services/sandbox/rootfs/opt/ec/desktop-look.sh')) },
     { path: '/vercel/sandbox/ec/start-desktop.sh', content: await readFile(ec('start-desktop.sh')) },
     { path: '/vercel/sandbox/ec/setup-desktop.sh', content: await readFile(ec('setup-desktop.sh')) },
   ])
@@ -65,7 +66,7 @@ log('desktop: get or create (first time installs the desktop, takes a few minute
 const desktop = await Sandbox.getOrCreate({
   name: DESKTOP,
   ports: [CONTROL_PORT],
-  resources: { vcpus: 2 },
+  resources: { vcpus: 4 }, // Hobby maximum: snappier apps, and room for the video encoder
   ...common,
   onCreate: async (sbx) => {
     await desktopFiles(sbx)

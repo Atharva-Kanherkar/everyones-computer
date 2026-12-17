@@ -5,14 +5,14 @@ FROM debian:bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
     DISPLAY=:99 \
-    SCREEN_W=1280 \
-    SCREEN_H=800
+    SCREEN_W=1440 \
+    SCREEN_H=900
 
 # Desktop, input and capture
 RUN apt-get update && apt-get install -y --no-install-recommends \
       xvfb xfce4 xfce4-terminal dbus-x11 x11-utils x11-xserver-utils \
-      xdotool imagemagick python3 sudo ca-certificates \
-      fonts-noto-core fonts-noto-color-emoji \
+      xdotool imagemagick python3 python3-pil ffmpeg sudo ca-certificates \
+      fonts-noto-core fonts-noto-color-emoji fonts-inter greybird-gtk-theme papirus-icon-theme \
     && rm -rf /var/lib/apt/lists/*
 
 # Apps the crowd can use (it can apt install more itself)

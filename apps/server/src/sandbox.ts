@@ -26,8 +26,15 @@ export const sandbox = {
   /** Full resolution PNG, for the model. */
   screenshot: () => get('/screenshot'),
 
-  /** Scaled JPEG, for viewers. */
-  frame: () => get(`/frame?w=${config.frameWidth}&q=${config.frameQuality}`, 5000),
+  /** Scaled JPEG: share images, and viewers without WebCodecs. */
+  frame: (w = config.frameWidth, q = config.frameQuality) => get(`/frame?w=${w}&q=${q}`, 8000),
+
+  /** Live H.264 stream (Annex B). Ends when the signal aborts or the desktop restarts. */
+  async video(signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
+    const res = await fetch(`${config.sandboxUrl}/video?fps=${config.fps}&crf=${config.videoCrf}`, { headers: auth, signal })
+    if (!res.ok || !res.body) throw new Error(`video: ${res.status}`)
+    return res.body as unknown as AsyncIterable<Uint8Array>
+  },
 
   async act(action: ComputerAction): Promise<void> {
     const res = await fetch(config.sandboxUrl + '/action', {

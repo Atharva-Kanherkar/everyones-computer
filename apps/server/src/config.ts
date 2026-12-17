@@ -33,6 +33,10 @@ export const config = {
     model: process.env.OPENAI_MODEL ?? 'gpt-6.1-terra',
     moderationModel: process.env.MODERATION_MODEL ?? 'omni-moderation-latest',
     reasoningSummary: process.env.AGENT_REASONING_SUMMARY ?? '', // "auto" to show thoughts
+    // none | low | medium | high. Lower is faster per move; "low" keeps rounds snappy
+    reasoningEffort: process.env.AGENT_REASONING_EFFORT ?? 'low',
+    // "priority" (fast mode) cuts model latency by about a third, at a per-token premium
+    serviceTier: process.env.OPENAI_SERVICE_TIER ?? '',
   },
   moderation: (process.env.MODERATION ?? 'on') as 'on' | 'off',
 
@@ -53,11 +57,19 @@ export const config = {
   dailyBudgetUsd: num('DAILY_BUDGET_USD', 5),
   priceInPerM: num('PRICE_IN_PER_M', 1), // gpt-6.1-terra list prices
   priceOutPerM: num('PRICE_OUT_PER_M', 5),
+  priceTierMultiplier: num('PRICE_TIER_MULTIPLIER', 2), // applied when serviceTier is set; check current pricing
 
-  // Viewer video
-  fps: num('FPS', 3),
-  frameWidth: num('FRAME_WIDTH', 960),
-  frameQuality: num('FRAME_QUALITY', 60),
+  // The shared computer's screen (must match the desktop's Xvfb size)
+  screenW: num('SCREEN_W', 1440),
+  screenH: num('SCREEN_H', 900),
+
+  // Viewer video: H.264 at this frame rate and quality (lower CRF = sharper, more bytes)
+  fps: num('FPS', 15),
+  videoCrf: num('VIDEO_CRF', 22),
+  // JPEG fallback for browsers without WebCodecs, and share images
+  jpegFps: num('JPEG_FPS', 2),
+  frameWidth: num('FRAME_WIDTH', 1280),
+  frameQuality: num('FRAME_QUALITY', 72),
 }
 
 export type Config = typeof config

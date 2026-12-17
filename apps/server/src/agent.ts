@@ -18,12 +18,32 @@ export interface AgentRun {
   costUsd?: number
 }
 
+export interface StepExtra {
+  action?: string
+  x?: number
+  y?: number
+}
+
 export interface AgentHooks {
-  step: (kind: 'action' | 'thought' | 'note', text: string) => void
+  step: (kind: 'action' | 'thought' | 'note', text: string, extra?: StepExtra) => void
   signal: AbortSignal
 }
 
-const SCREEN = `${process.env.SCREEN_W ?? 1280}x${process.env.SCREEN_H ?? 800}`
+const SCREEN = `${config.screenW}x${config.screenH}`
+
+/** Action type plus where it lands on screen (as fractions), for the click markers viewers see. */
+export function locate(a: ComputerAction): StepExtra {
+  let pt: [number, number] | undefined
+  if (a.type === 'drag') {
+    const path = (a.path as Array<[number, number] | { x: number; y: number }>) ?? []
+    const last = path[path.length - 1]
+    if (last) pt = Array.isArray(last) ? last : [last.x, last.y]
+  } else if (typeof a.x === 'number' && typeof a.y === 'number') {
+    pt = [a.x, a.y]
+  }
+  const frac = (v: number, max: number) => Math.round(Math.min(1, Math.max(0, v / max)) * 10000) / 10000
+  return pt ? { action: a.type, x: frac(pt[0], config.screenW), y: frac(pt[1], config.screenH) } : { action: a.type }
+}
 
 function instructions(): string {
   return [
@@ -34,6 +54,7 @@ function instructions(): string {
     'Hard rules: never pay for anything, never harass, threaten or impersonate real people, never do anything illegal, never attack other systems.',
     'If the instruction breaks a rule or is impossible, do the funniest safe interpretation on screen instead.',
     `You have at most ${config.agentMaxSteps} actions and ${config.agentMaxSeconds} seconds. Work fast. Do not ask questions; nobody will answer.`,
+    'Be efficient: type URLs straight into the address bar, use keyboard shortcuts, and send several actions per turn when you are sure of the result.',
     'When you are done, reply with one short, funny sentence (under 20 words) describing what you did.',
   ].join('\n')
 }
@@ -114,12 +135,15 @@ async function runOpenAI(instruction: string, hooks: AgentHooks): Promise<AgentR
     if (!hooks.signal.aborted || hooks.signal.reason === 'admin') throw err
     run = { summary: '', outcome: 'timeout', steps: usage.moves }
   }
-  const thin = run.summary.split(/\s+/).filter(Boolean).length < 5
-  if (run.outcome === 'timeout' || (run.outcome === 'done' && thin)) {
-    const fallback = run.outcome === 'timeout' ? 'Ran out of time.' : run.summary || 'Done.'
+  // A recap should be one line: ask again when it is too thin, or a whole essay
+  const words = run.summary.split(/\s+/).filter(Boolean).length
+  const badRecap = words < 5 || words > 35
+  if (run.outcome === 'timeout' || (run.outcome === 'done' && badRecap)) {
+    const fallback = run.outcome === 'timeout' ? 'Ran out of time.' : words > 35 ? 'Done. It got a bit carried away.' : run.summary || 'Done.'
     run.summary = await wrapUp(instruction, usage, run.outcome === 'timeout').catch(() => fallback)
   }
-  const cost = (usage.input * config.priceInPerM + usage.output * config.priceOutPerM) / 1e6
+  const tier = config.openai.serviceTier ? config.priceTierMultiplier : 1
+  const cost = ((usage.input * config.priceInPerM + usage.output * config.priceOutPerM) * tier) / 1e6
   run.costUsd = cost
   console.log(
     `[agent] ${run.outcome} in ${Math.round((Date.now() - started) / 1000)}s, ${run.steps} moves, ${usage.calls} model calls, ` +
@@ -137,6 +161,7 @@ async function wrapUp(
   const res = (await openai().responses.create(
     {
       model: config.openai.model,
+      reasoning: { effort: config.openai.reasoningEffort },
       input: [
         {
           role: 'user',
@@ -166,12 +191,17 @@ async function loop(
   const { signal } = hooks
   let steps = 0
 
-  const create = (body: Record<string, unknown>) =>
-    client.responses.create(
+  const create = (body: Record<string, unknown>) => {
+    const t = Date.now()
+    return client.responses.create(
       {
         model: config.openai.model,
         tools: [{ type: 'computer' }],
-        ...(config.openai.reasoningSummary ? { reasoning: { summary: config.openai.reasoningSummary } } : {}),
+        ...(config.openai.serviceTier ? { service_tier: config.openai.serviceTier } : {}),
+        reasoning: {
+          effort: config.openai.reasoningEffort,
+          ...(config.openai.reasoningSummary ? { summary: config.openai.reasoningSummary } : {}),
+        },
         ...body,
       } as never,
       { signal },
@@ -180,8 +210,10 @@ async function loop(
       usage.calls++
       usage.input += res.usage?.input_tokens ?? 0
       usage.output += res.usage?.output_tokens ?? 0
+      if (process.env.AGENT_DEBUG) console.log(`[agent] call ${usage.calls}: ${Date.now() - t}ms, ${res.usage?.output_tokens ?? 0} out`)
       return res
     })
+  }
 
   let response = await create({
     instructions: instructions(),
@@ -231,7 +263,7 @@ async function loop(
         if (action.type !== 'screenshot') {
           steps++
           usage.moves = steps
-          hooks.step('action', describe(action))
+          hooks.step('action', describe(action), locate(action))
         }
         try {
           await sandbox.act(action)
@@ -241,7 +273,7 @@ async function loop(
       }
     }
 
-    await new Promise((r) => setTimeout(r, 400)) // let the screen settle
+    await new Promise((r) => setTimeout(r, 300)) // let the screen settle
     const shot = dataUrl(await sandbox.screenshot())
     response = await create({
       previous_response_id: response.id,
@@ -268,16 +300,17 @@ async function runMock(instruction: string, hooks: AgentHooks): Promise<AgentRun
     { type: 'type', text: `https://duckduckgo.com/html/?q=${encodeURIComponent(instruction)}` },
     { type: 'keypress', keys: ['ENTER'] },
     { type: 'wait', ms: 2500 },
-    { type: 'scroll', x: 640, y: 450, scroll_y: 400 },
+    { type: 'click', x: 720, y: 520 },
+    { type: 'scroll', x: 720, y: 520, scroll_y: 400 },
     { type: 'wait', ms: 1000 },
-    { type: 'scroll', x: 640, y: 450, scroll_y: -400 },
+    { type: 'scroll', x: 720, y: 520, scroll_y: -400 },
   ]
   hooks.step('thought', `(mock mode) pretending to think about “${instruction}”`)
   let steps = 0
   for (const action of script) {
     if (hooks.signal.aborted) return { summary: 'Ran out of time.', outcome: 'timeout', steps }
     steps++
-    hooks.step('action', describe(action))
+    hooks.step('action', describe(action), locate(action))
     await sandbox.act(action).catch((e) => hooks.step('note', `failed: ${(e as Error).message}`))
     await sleep(700, hooks.signal)
   }

@@ -55,6 +55,8 @@ export function serverEnv(desktopUrl) {
     OPENAI_MODEL: pick('OPENAI_MODEL', 'gpt-6.1-terra'),
     AGENT_MODE: pick('AGENT_MODE', 'openai'),
     AGENT_REASONING_SUMMARY: pick('AGENT_REASONING_SUMMARY', 'auto'),
+    AGENT_REASONING_EFFORT: pick('AGENT_REASONING_EFFORT', 'low'),
+    OPENAI_SERVICE_TIER: pick('OPENAI_SERVICE_TIER', ''),
     DAILY_BUDGET_USD: pick('DAILY_BUDGET_USD', '5'),
     VOTE_SECONDS: pick('VOTE_SECONDS', '60'),
     AUTOPICK_SECONDS: pick('AUTOPICK_SECONDS', '45'),

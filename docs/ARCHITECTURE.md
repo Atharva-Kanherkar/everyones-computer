@@ -8,16 +8,27 @@ Diagrams live in the Bridge note "Everyone's Computer: Architecture". This file 
 |---|---|---|
 | Server | Page, WebSocket room, suggestions, votes, round loop, agent, moderation, live frames, `/r/:id` pages | `apps/server` (Node, `ws`, `openai`) |
 | Page | Live screen, suggest box, votes, captions, history | `apps/web/public` |
-| Shared computer | Debian + XFCE + Chromium + LibreOffice + GIMP, full sudo, control server on :7070 | `services/sandbox` |
+| Shared computer | XFCE at 1440x900 (Greybird theme, Inter, branded wallpaper) + Chrome + LibreOffice + GIMP, full sudo, control server on :7070 | `services/sandbox` (Docker), `apps/vercel/sandbox` (Vercel) |
 | Egress proxy | The computer's only way out: open web, ports 80/443 only, bandwidth cap | `infra/proxy` (Squid) |
 
-State is in memory plus `data/rounds.json` and `data/rounds/<id>/{before,after}.jpg` (Docker volume `ec-data`).
+State is in memory plus `data/rounds.json` and `data/rounds/<id>/{before,after,thumb}.jpg` (Docker volume `ec-data`).
 
 ## How the screen reaches viewers
 
-The server grabs a JPEG from the computer's control server (`/frame`) `FPS` times a second
-and pushes it to every open WebSocket as a binary message. Slow viewers skip frames instead
-of queueing. Fine for hundreds of viewers; move to LiveKit (WebRTC) for big launches.
+The computer's control server runs one ffmpeg (`x11grab` to H.264, High profile, 15 fps,
+CRF 22, a keyframe every 10 s, an access unit delimiter before every frame) and streams it
+on `GET /video`. The server (`video.ts`) reads that one stream, cuts it into frames at the
+delimiters, keeps the current group of pictures, and sends every frame to every viewer as a
+binary WebSocket message (`[kind][Annex B]`). A new viewer gets the cached group first, so the
+picture appears at once. The page decodes with WebCodecs and draws to a canvas. A viewer on a
+slow link drops frames until the next keyframe instead of falling behind.
+
+Browsers without WebCodecs H.264 ask for `?v=jpeg` and get JPEG frames twice a second.
+A still screen costs under 100 kbit/s per viewer; a busy one up to a few Mbit/s.
+ffmpeg uses about 10% of one core. Move to LiveKit (WebRTC) for very large audiences.
+
+Each action step carries where it lands on screen, so the page draws a click marker there.
+The control server moves the mouse along an eased path (`GLIDE_MS`) so viewers can follow it.
 
 ## A round
 
@@ -27,9 +38,11 @@ of queueing. Fine for hundreds of viewers; move to LiveKit (WebRTC) for big laun
 2. **Nobody suggests?** If people are watching and nothing comes in for `AUTOPICK_SECONDS`,
    the AI picks from a list of seed ideas.
 3. **Running:** `agent.ts` sends the instruction and a screenshot to the Responses API with the
-   `computer` tool. It runs each returned action through the control server (xdotool), sends a
-   new screenshot, and repeats until the model stops, `AGENT_MAX_STEPS`, or `AGENT_MAX_SECONDS`.
-   Every action becomes a live caption.
+   `computer` tool (`AGENT_REASONING_EFFORT=low` by default for speed). It runs each returned
+   action through the control server (xdotool), sends a new screenshot (Pillow, about 60 ms),
+   and repeats until the model stops, `AGENT_MAX_STEPS`, or `AGENT_MAX_SECONDS`.
+   Every action becomes a live caption and, for pointer actions, a click marker.
+   A round only starts if the desktop answers its health check.
 4. **Result:** before/after screenshots saved, `/r/:id` share page with OG image, history card.
 5. **Cooldown**, then the next vote. The computer keeps its state between rounds.
 
@@ -53,7 +66,11 @@ Limits outside the machine, all verified:
 ## Cost shape
 
 One agent for everyone: model cost scales with rounds, not viewers. With `gpt-6.1-terra`
-($1 in / $5 out per 1M tokens) each step sends one 1280x800 screenshot.
+($1 in / $5 out per 1M tokens) each step sends one 1440x900 screenshot (1440x900 is one of
+the sizes OpenAI reports strong computer-use results with). A typical round costs $0.01 to $0.05.
+Most of a round's time is the model: about 3 to 5 s per call. `OPENAI_SERVICE_TIER=priority`
+(fast mode) cuts that by about a third, at a per-token premium; set `PRICE_TIER_MULTIPLIER`
+so the daily budget tracks it.
 
 ## Not built yet
 
@@ -63,4 +80,4 @@ One agent for everyone: model cost scales with rounds, not viewers. With `gpt-6.
 - [ ] LiveKit streaming for large audiences
 - [ ] DeepSeek adapter
 - [ ] The computer's own email and social accounts
-- [ ] Deploy (needs a host that runs Docker with a 2 GB shm and about 4 GB RAM)
+- [x] Deploy (Vercel Sandbox, see README)

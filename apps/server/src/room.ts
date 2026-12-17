@@ -55,6 +55,7 @@ export class Room {
   private steps: AgentStep[] = []
   private history: RoundResult[] = []
   private paused = false
+  private starting = false
   private skip: AbortController | undefined
   private broadcastTimer: NodeJS.Timeout | undefined
   private historyFile: string
@@ -161,8 +162,9 @@ export class Room {
     return this.history.find((r) => r.roundId === id)
   }
 
+  /** Latest rounds for the page, without ones that crashed before doing anything. */
   recentHistory() {
-    return this.history.slice(-20).reverse()
+    return this.history.filter((r) => !(r.outcome === 'error' && r.steps === 0)).slice(-20).reverse()
   }
 
   // --- loop ----------------------------------------------------------------
@@ -184,17 +186,32 @@ export class Room {
     }
     const now = Date.now()
     if (this.suggestions.size > 0 && this.endsAt && now >= this.endsAt) {
-      const winner = [...this.suggestions.values()].sort(
-        (a, b) => b.votes - a.votes || a.createdAt - b.createdAt,
-      )[0]
-      void this.run(winner.text, false)
+      void this.startWhenReady(() => {
+        const winner = [...this.suggestions.values()].sort((a, b) => b.votes - a.votes || a.createdAt - b.createdAt)[0]
+        return winner && { text: winner.text, auto: false }
+      })
     } else if (
       this.suggestions.size === 0 &&
       this.viewers.size > 0 &&
       now - Math.max(this.votingStartedAt, this.watchedSince) >= config.autoPickSeconds * 1000
     ) {
-      const seed = SEEDS[Math.floor(Math.random() * SEEDS.length)]
-      void this.run(seed, true)
+      void this.startWhenReady(() => ({ text: SEEDS[Math.floor(Math.random() * SEEDS.length)], auto: true }))
+    }
+  }
+
+  /** Starts a round only if the desktop answers, so a restarting desktop does not burn a round. */
+  private async startWhenReady(pick: () => { text: string; auto: boolean } | undefined) {
+    if (this.starting) return
+    this.starting = true
+    try {
+      if (!(await sandbox.healthy())) {
+        console.warn('[round] the desktop is not reachable; waiting before starting a round')
+        return
+      }
+      const choice = this.phase === 'voting' && !this.paused ? pick() : undefined
+      if (choice) void this.run(choice.text, choice.auto)
+    } finally {
+      this.starting = false
     }
   }
 
@@ -220,7 +237,7 @@ export class Room {
 
     const dir = path.join(config.dataDir, 'rounds', String(roundId))
     await mkdir(dir, { recursive: true })
-    await this.snap(path.join(dir, 'before.jpg'))
+    await this.snap(dir, 'before')
 
     const controller = new AbortController()
     this.skip = controller
@@ -231,9 +248,9 @@ export class Room {
     try {
       result = await runAgent(instruction, {
         signal: controller.signal,
-        step: (kind, text) => {
+        step: (kind, text, extra) => {
           stepNo++
-          const step: AgentStep = { roundId, step: kind === 'action' ? ++moveNo : 0, kind, text, at: Date.now() }
+          const step: AgentStep = { roundId, step: kind === 'action' ? ++moveNo : 0, kind, text, at: Date.now(), ...extra }
           this.steps.push(step)
           if (this.steps.length > 200) this.steps.shift()
           this.broadcast({ type: 'step', step })
@@ -253,7 +270,7 @@ export class Room {
     }
 
     await new Promise((r) => setTimeout(r, 800))
-    await this.snap(path.join(dir, 'after.jpg'))
+    await this.snap(dir, 'after')
     this.overBudget()
     this.spend.usd += (result as { costUsd?: number }).costUsd ?? 0
     const { costUsd: _cost, ...rest } = result as typeof result & { costUsd?: number }
@@ -268,9 +285,11 @@ export class Room {
     setTimeout(() => this.enterVoting(), config.cooldownSeconds * 1000)
   }
 
-  private async snap(file: string) {
+  /** Full size image for the share page, plus a small one for the history cards. */
+  private async snap(dir: string, name: 'before' | 'after') {
     try {
-      await writeFile(file, await sandbox.frame())
+      await writeFile(path.join(dir, `${name}.jpg`), await sandbox.frame(config.screenW, 85))
+      if (name === 'after') await writeFile(path.join(dir, 'thumb.jpg'), await sandbox.frame(640, 74))
     } catch (e) {
       console.error('[snap]', (e as Error).message)
     }
@@ -286,10 +305,20 @@ export class Room {
 
   private stateFor(v: Viewer): RoundState {
     const mine = this.votes.get(v.clientId)
+    const waiting = this.phase === 'voting' && this.endsAt === 0 && this.suggestions.size === 0
+    const duration = waiting
+      ? config.autoPickSeconds
+      : this.phase === 'voting'
+        ? config.voteSeconds
+        : this.phase === 'running'
+          ? config.agentMaxSeconds
+          : config.cooldownSeconds
     return {
       roundId: this.phase === 'voting' || this.phase === 'paused' ? this.roundId + 1 : this.roundId,
       phase: this.phase,
       endsAt: this.endsAt,
+      duration: duration * 1000,
+      autoPickAt: waiting ? Math.max(this.votingStartedAt, this.watchedSince) + config.autoPickSeconds * 1000 : undefined,
       instruction: this.instruction,
       autoPicked: this.autoPicked,
       suggestions:

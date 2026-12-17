@@ -2,7 +2,7 @@ import { wake } from '../lib/sandboxes.mjs'
 
 // Serves share pages (/r/:id), their images, /live.jpg and /api/rounds from the server
 // sandbox, so share links stay on the vercel.app domain.
-const ALLOWED = /^\/(r\/\d+(\/(before|after)\.jpg)?|live\.jpg|api\/rounds)$/
+const ALLOWED = /^\/(r\/\d+(\/(before|after|thumb)\.jpg)?|live\.jpg|api\/rounds)$/
 
 export async function GET(request) {
   const url = new URL(request.url)
@@ -13,7 +13,7 @@ export async function GET(request) {
     const res = await fetch(server + path, {
       headers: { 'x-ec-public-host': url.host, 'x-forwarded-proto': 'https' },
     })
-    const immutable = /\/(before|after)\.jpg$/.test(path) && res.ok
+    const immutable = /\/(before|after|thumb)\.jpg$/.test(path) && res.ok
     return new Response(res.body, {
       status: res.status,
       headers: {
