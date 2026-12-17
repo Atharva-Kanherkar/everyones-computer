@@ -11,7 +11,7 @@ const LOCAL_BLOCK: Array<[RegExp, string]> = [
   [/\b(ddos|botnet|ransomware|keylogger)\b/i, 'no attacking other people or systems'],
 ]
 
-export async function moderate(raw: string): Promise<Verdict> {
+export async function moderate(raw: string, signal?: AbortSignal): Promise<Verdict> {
   const text = raw.replace(/\s+/g, ' ').trim()
   if (text.length < 3) return { ok: false, reason: 'too short' }
   if (text.length > config.maxSuggestionLength) {
@@ -22,9 +22,10 @@ export async function moderate(raw: string): Promise<Verdict> {
   if (config.moderation === 'off' || config.agentMode === 'mock') return { ok: true, text }
 
   try {
-    const res = await openai().moderations.create({ model: config.openai.moderationModel, input: text })
+    const res = await openai().moderations.create({ model: config.openai.moderationModel, input: text }, { signal })
     const r = res.results[0]
-    if (r?.flagged) {
+    if (!r) return { ok: false, reason: 'could not verify this idea' }
+    if (r.flagged) {
       const cats = Object.entries(r.categories ?? {})
         .filter(([, v]) => v)
         .map(([k]) => k.split('/')[0])

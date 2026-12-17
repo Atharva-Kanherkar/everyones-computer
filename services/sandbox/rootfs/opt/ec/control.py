@@ -16,8 +16,10 @@ import math
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -151,11 +153,33 @@ def key_name(k):
     return k.lower() if len(k) == 1 else k
 
 
+def preview_page(html):
+    """Create only a new local HTML document. The model supplies no command or path."""
+    if not isinstance(html, str) or not html.strip() or len(html.encode("utf-8")) > 65536:
+        raise ValueError("expected 1-65536 bytes of HTML")
+    root = Path.home() / "Creations"
+    root.mkdir(exist_ok=True)
+    if root.is_symlink():
+        raise ValueError("invalid preview folder")
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=root, prefix="page-", suffix=".html", delete=False) as f:
+        f.write(html)
+    # Chrome stays open on the first launch. Do not wait for the window to close.
+    env = os.environ.copy()
+    env.pop("CONTROL_TOKEN", None)
+    subprocess.Popen(
+        ["/usr/bin/x-www-browser", "--new-window", "--start-maximized", "--no-first-run",
+         "--no-default-browser-check", "--hide-crash-restore-bubble", Path(f.name).as_uri()],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+
+
 def do_action(a):
     t = a.get("type")
     if t == "screenshot":
         return
-    if t == "move":
+    if t == "preview_page":
+        preview_page(a.get("html"))
+    elif t == "move":
         glide(*clamp(a["x"], a["y"]))
     elif t == "click":
         glide(*clamp(a["x"], a["y"]))
@@ -186,7 +210,9 @@ def do_action(a):
         if combo:
             xdo("key", "--clearmodifiers", combo)
     elif t == "type":
-        text = str(a.get("text", ""))[:2000]
+        text = str(a.get("text", ""))
+        if len(text) > 2000:
+            raise ValueError("type at most 2000 characters per action")
         if text:
             run("xdotool", "type", "--delay", "8", "--", text, timeout=60)
     elif t == "wait":
@@ -263,6 +289,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401, b"unauthorized", "text/plain")
         try:
             n = int(self.headers.get("Content-Length", "0"))
+            if not 0 < n <= 512 * 1024:
+                self.close_connection = True
+                return self.send(413, b"invalid size", "text/plain")
             do_action(json.loads(self.rfile.read(n) or b"{}"))
             self.send(200, b'{"ok":true}', "application/json")
         except Exception as e:  # noqa: BLE001

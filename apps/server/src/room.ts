@@ -17,6 +17,7 @@ import type {
 } from '../../../packages/protocol/src/index.ts'
 import { runAgent } from './agent.ts'
 import { config } from './config.ts'
+import { chooseIdea, recentWork } from './ideas.ts'
 import { moderate } from './moderation.ts'
 import { sandbox } from './sandbox.ts'
 
@@ -25,17 +26,6 @@ export interface Viewer {
   ip: string
   send: (msg: ServerMessage) => void
 }
-
-const SEEDS = [
-  'Write a dramatic poem about the mouse cursor in the text editor',
-  'Find the weirdest Wikipedia article you can and summarize it in a text file like a news anchor',
-  'Draw a cat in GIMP. It does not have to be good',
-  'Write a resignation letter to the mouse in LibreOffice Writer',
-  'Search for the best pizza in Naples and write a review as if you ate it',
-  'Open the terminal and make a tiny ASCII art banner that says HELLO INTERNET',
-  'Find a cool space photo and open it full screen',
-  'Make a to-do list for taking over the world, but every item is wholesome',
-]
 
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
@@ -56,6 +46,8 @@ export class Room {
   private history: RoundResult[] = []
   private paused = false
   private starting = false
+  private choosing?: AbortController
+  private pending = new Set<symbol>()
   private skip: AbortController | undefined
   private broadcastTimer: NodeJS.Timeout | undefined
   private historyFile: string
@@ -73,6 +65,11 @@ export class Room {
     } catch {
       this.history = []
     }
+    try {
+      this.spend = JSON.parse(await readFile(path.join(config.dataDir, 'spend.json'), 'utf8'))
+    } catch {
+      // First run, or a volume created before spend was persisted.
+    }
     this.enterVoting()
     setInterval(() => this.tick(), 1000)
   }
@@ -89,6 +86,7 @@ export class Room {
 
   leave(v: Viewer) {
     this.viewers.delete(v)
+    if (!this.viewerCount) this.choosing?.abort()
     this.broadcastViewers()
   }
 
@@ -109,13 +107,18 @@ export class Room {
     times.push(now)
     this.suggestTimes.set(v.clientId, times)
 
-    const verdict = await moderate(String(raw ?? ''))
+    const pending = this.pending
+    const ticket = Symbol()
+    pending.add(ticket)
+    const verdict = await moderate(String(raw ?? ''), AbortSignal.timeout(12_000)).finally(() => pending.delete(ticket))
     if (!verdict.ok) return v.send({ type: 'rejected', reason: verdict.reason })
-    if (this.phase !== 'voting') return v.send({ type: 'rejected', reason: 'too late, the round started' })
+    if (this.phase !== 'voting' || pending !== this.pending) return v.send({ type: 'rejected', reason: 'too late, the round started' })
 
+    this.choosing?.abort()
     const dupe = [...this.suggestions.values()].find((s) => norm(s.text) === norm(verdict.text))
     if (dupe) {
-      this.vote(v, dupe.id)
+      v.send({ type: 'ok', what: 'suggested' })
+      this.vote(v, dupe.id, true)
       return
     }
     const s = { id: randomUUID().slice(0, 8), text: verdict.text, votes: 0, createdAt: now, by: v.clientId }
@@ -123,6 +126,7 @@ export class Room {
     if (!this.endsAt) this.endsAt = now + config.voteSeconds * 1000 // first suggestion starts the clock
     v.send({ type: 'ok', what: 'suggested' })
     this.vote(v, s.id, true)
+    this.scheduleBroadcast()
   }
 
   vote(v: Viewer, suggestionId: string, quiet = false) {
@@ -149,7 +153,10 @@ export class Room {
 
   setPaused(p: boolean) {
     this.paused = p
-    if (p) this.skip?.abort('admin')
+    if (p) {
+      this.choosing?.abort()
+      this.skip?.abort('admin')
+    }
     if (!p && this.phase === 'paused') this.enterVoting()
     else if (p && this.phase !== 'running') this.setPhase('paused', 0)
   }
@@ -175,6 +182,32 @@ export class Room {
     return this.spend.usd >= config.dailyBudgetUsd
   }
 
+  private async recordCost(usd: number) {
+    this.overBudget()
+    this.spend.usd += usd
+    if (usd) await writeFile(path.join(config.dataDir, 'spend.json'), JSON.stringify(this.spend))
+      .catch(() => console.warn('[budget] could not save spend'))
+  }
+
+  private canPick() {
+    return this.phase === 'voting' && !this.paused && !this.suggestions.size && !this.pending.size &&
+      this.viewerCount > 0 && Date.now() - Math.max(this.votingStartedAt, this.watchedSince) >= config.autoPickSeconds * 1000
+  }
+
+  private async pick() {
+    if (!this.canPick()) return
+    const choosing = new AbortController()
+    this.choosing = choosing
+    try {
+      const signal = AbortSignal.any([choosing.signal, AbortSignal.timeout(12_000)])
+      const { text, costUsd } = await chooseIdea(this.history, signal)
+      await this.recordCost(costUsd)
+      if (!choosing.signal.aborted && this.canPick() && !this.overBudget()) return { text, auto: true }
+    } finally {
+      this.choosing = undefined
+    }
+  }
+
   private tick() {
     if (this.phase !== 'voting' || this.paused) return
     if (this.overBudget()) {
@@ -184,38 +217,40 @@ export class Room {
       }
       return
     }
+    if (this.endsAt === -1) this.setPhase('voting', this.suggestions.size ? Date.now() + config.voteSeconds * 1000 : 0)
     const now = Date.now()
     if (this.suggestions.size > 0 && this.endsAt && now >= this.endsAt) {
       void this.startWhenReady(() => {
         const winner = [...this.suggestions.values()].sort((a, b) => b.votes - a.votes || a.createdAt - b.createdAt)[0]
         return winner && { text: winner.text, auto: false }
       })
-    } else if (
-      this.suggestions.size === 0 &&
-      this.viewers.size > 0 &&
-      now - Math.max(this.votingStartedAt, this.watchedSince) >= config.autoPickSeconds * 1000
-    ) {
-      void this.startWhenReady(() => ({ text: SEEDS[Math.floor(Math.random() * SEEDS.length)], auto: true }))
+    } else if (this.canPick()) {
+      void this.startWhenReady(() => this.pick())
     }
   }
 
   /** Starts a round only if the desktop answers, so a restarting desktop does not burn a round. */
-  private async startWhenReady(pick: () => { text: string; auto: boolean } | undefined) {
+  private async startWhenReady(pick: () => { text: string; auto: boolean } | undefined | ReturnType<Room['pick']>) {
     if (this.starting) return
+    const round = this.pending
     this.starting = true
     try {
       if (!(await sandbox.healthy())) {
         console.warn('[round] the desktop is not reachable; waiting before starting a round')
         return
       }
-      const choice = this.phase === 'voting' && !this.paused ? pick() : undefined
-      if (choice) void this.run(choice.text, choice.auto)
+      if (this.phase !== 'voting' || this.paused || round !== this.pending) return
+      const choice = await pick()
+      if (choice && !this.paused && round === this.pending && (!choice.auto || this.canPick())) {
+        void this.run(choice.text, choice.auto)
+      }
     } finally {
       this.starting = false
     }
   }
 
   private enterVoting() {
+    this.pending = new Set()
     this.suggestions.clear()
     this.votes.clear()
     this.ipVotes.clear()
@@ -248,6 +283,8 @@ export class Room {
     try {
       result = await runAgent(instruction, {
         signal: controller.signal,
+        recent: recentWork(this.history),
+        autoPicked,
         step: (kind, text, extra) => {
           stepNo++
           const step: AgentStep = { roundId, step: kind === 'action' ? ++moveNo : 0, kind, text, at: Date.now(), ...extra }
@@ -271,8 +308,7 @@ export class Room {
 
     await new Promise((r) => setTimeout(r, 800))
     await this.snap(dir, 'after')
-    this.overBudget()
-    this.spend.usd += (result as { costUsd?: number }).costUsd ?? 0
+    await this.recordCost((result as { costUsd?: number }).costUsd ?? 0)
     const { costUsd: _cost, ...rest } = result as typeof result & { costUsd?: number }
     const full: RoundResult = { roundId, instruction, autoPicked, startedAt, endedAt: Date.now(), ...rest }
     this.history.push(full)
@@ -325,7 +361,6 @@ export class Room {
         this.phase === 'voting'
           ? [...this.suggestions.values()]
               .sort((a, b) => b.votes - a.votes || a.createdAt - b.createdAt)
-              .slice(0, 30)
               .map(({ by, ...s }) => ({ ...s, mine: by === v.clientId, voted: mine === s.id }))
           : [],
     }
