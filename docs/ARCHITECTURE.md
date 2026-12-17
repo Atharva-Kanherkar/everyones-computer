@@ -2,55 +2,65 @@
 
 Diagrams live in the Bridge note "Everyone's Computer: Architecture". This file is the text version.
 
-## Components
+## Components (v0.1, running today)
 
-| Component | Job | Stack |
+| Component | Job | Where |
 |---|---|---|
-| Web (`apps/web`) | Viewer page, suggest box, votes, captions, `/r/:id` permalinks | Next.js, LiveKit client |
-| Realtime (`apps/realtime`) | Room state, votes, rate limits, round scheduler | Node, ws, Redis pub/sub |
-| Moderation (`services/moderation`) | Filter suggestions; OCR screen check after each round | Blocklist + small classifier |
-| Agent (`services/agent`) | Screenshot, model, xdotool, repeat. Full autonomy | Python, DeepSeek V4.1 Flash |
-| Sandbox (`services/sandbox`) | Full Linux desktop, sudo, browsers, own accounts | Debian, XFCE, Xvfb |
-| Streamer | Desktop video to every viewer | LiveKit ingress (WebRTC) |
-| Egress proxy (`infra/proxy`) | Only way out: open web, web ports only, rate limited | Squid |
-| Storage | Live state, round history, clips | Redis, Postgres, R2 |
+| Server | Page, WebSocket room, suggestions, votes, round loop, agent, moderation, live frames, `/r/:id` pages | `apps/server` (Node, `ws`, `openai`) |
+| Page | Live screen, suggest box, votes, captions, history | `apps/web/public` |
+| Shared computer | Debian + XFCE + Chromium + LibreOffice + GIMP, full sudo, control server on :7070 | `services/sandbox` |
+| Egress proxy | The computer's only way out: open web, ports 80/443 only, bandwidth cap | `infra/proxy` (Squid) |
+
+State is in memory plus `data/rounds.json` and `data/rounds/<id>/{before,after}.jpg` (Docker volume `ec-data`).
+
+## How the screen reaches viewers
+
+The server grabs a JPEG from the computer's control server (`/frame`) `FPS` times a second
+and pushes it to every open WebSocket as a binary message. Slow viewers skip frames instead
+of queueing. Fine for hundreds of viewers; move to LiveKit (WebRTC) for big launches.
 
 ## A round
 
-1. **Voting (60s):** viewers suggest (moderated first) and vote. One vote per person per round.
-2. **Winner:** highest votes. Ties go to the earliest suggestion.
-3. **Running (max 3 min, 40 steps):** agent loop drives the desktop. Every step is streamed as a caption.
-4. **Result:** clip of the round saved to R2, permalink `/r/:id` created with OG image.
-5. **Cooldown (5s):** result card shown, then the next vote opens.
+1. **Voting:** the 60s clock starts at the first suggestion. Suggestions are moderated
+   (local rules + OpenAI moderation, fails closed). One vote per viewer (cookie), max 5 per IP.
+   Suggesting votes for your own idea; a duplicate idea counts as a vote.
+2. **Nobody suggests?** If people are watching and nothing comes in for `AUTOPICK_SECONDS`,
+   the AI picks from a list of seed ideas.
+3. **Running:** `agent.ts` sends the instruction and a screenshot to the Responses API with the
+   `computer` tool. It runs each returned action through the control server (xdotool), sends a
+   new screenshot, and repeats until the model stops, `AGENT_MAX_STEPS`, or `AGENT_MAX_SECONDS`.
+   Every action becomes a live caption.
+4. **Result:** before/after screenshots saved, `/r/:id` share page with OG image, history card.
+5. **Cooldown**, then the next vote. The computer keeps its state between rounds.
 
 ## Autonomy and limits
 
-Inside the machine the AI has full control: any site, any app, terminal, sudo,
-installs, signing up for accounts, posting from its own accounts. "Sandbox" means
-isolated from the operator's machine and keys, not restricted.
+Inside the machine the AI has full control: any site, any app, terminal, sudo, installs,
+signing up for accounts. "Sandbox" means isolated from the operator's machine and keys.
 
-Hard limits sit outside the machine and protect the operator:
+Limits outside the machine, all verified:
 
-1. **Suggestion filter:** illegal content and targeting real people never reach the vote
-2. **Web ports only (80/443):** no SMTP spam, no SSH or port scanning. Enforced by the
-   network (the sandbox network is internal; the proxy is the only route out), so sudo
-   inside the machine cannot get around it
-3. **Rate limit:** bandwidth and requests per minute capped, so it cannot flood a site
-4. **Short blocklist:** only clearly illegal or abusive targets
-5. **No real money:** no payment cards on the machine
-6. **Screen check + reset:** auto reset on flag, plus an admin kill switch
+1. **Suggestion filter** before anyone sees a suggestion
+2. **Web ports only (80/443):** the sandbox network is internal; the proxy is the only route out,
+   so `sudo` cannot get around it. Ports 25 (mail) and 22 (SSH) are refused
+3. **Bandwidth cap** (about 20 Mbit/s) in the proxy
+4. **Short blocklist** for clearly illegal targets (`infra/proxy/blocklist.txt`, fill before launch)
+5. **No payment cards** on the machine
+6. **Kill switch:** `scripts/admin.sh pause`, and `npm run reset-computer` for a clean machine
+7. OpenAI's own safety checks: if the model asks for confirmation, the round ends (nobody is
+   around to approve)
 
 ## Cost shape
 
-There is one agent for everyone, so model cost scales with **rounds**, not viewers
-(about 20 to 60 rounds an hour, at most 40 model calls each). Viewers only cost video bandwidth.
+One agent for everyone: model cost scales with rounds, not viewers. With `gpt-6.1-terra`
+($1 in / $5 out per 1M tokens) each step sends one 1280x800 screenshot.
 
-## Build plan
+## Not built yet
 
-- [ ] Sandbox image boots, screenshot + xdotool work
-- [ ] Agent loop finishes a single instruction end to end
-- [ ] Realtime server: suggest, vote, round timer
-- [ ] Web page: video + vote UI + captions
-- [ ] Suggestion filter, proxy limits, screen check
-- [ ] Clip recording and `/r/:id` permalinks
-- [ ] Load test with 1k fake viewers, then launch
+- [ ] Per-minute request rate limit in front of the proxy (only bandwidth is capped today)
+- [ ] Screen check after each round (OCR + moderation) with auto reset
+- [ ] Video clips per round (today: before/after screenshots)
+- [ ] LiveKit streaming for large audiences
+- [ ] DeepSeek adapter
+- [ ] The computer's own email and social accounts
+- [ ] Deploy (needs a host that runs Docker with a 2 GB shm and about 4 GB RAM)

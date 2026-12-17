@@ -1,0 +1,2 @@
+# Everyone's Computer: browser defaults
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --test-type --proxy-server=http://proxy:3128 --no-first-run --no-default-browser-check --disable-dev-shm-usage --password-store=basic --start-maximized --disable-features=Translate"

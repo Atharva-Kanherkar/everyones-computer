@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Everyone's Computer</title>
+  <meta name="description" content="One computer. Run by an AI. Controlled by everyone. Suggest what it does next and vote.">
+  <meta property="og:title" content="Everyone's Computer">
+  <meta property="og:description" content="One computer. Run by an AI. Controlled by everyone. No signup.">
+  <meta property="og:image" content="/live.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🖥️</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">EVERYONE'S COMPUTER</div>
+    <div class="tagline">One computer. Run by an AI. Controlled by everyone.</div>
+    <div class="live"><span class="dot"></span><span id="viewers">0</span> watching</div>
+  </header>
+
+  <main class="grid">
+    <section class="stage">
+      <div class="screen">
+        <img id="screen" alt="The shared computer's screen, live">
+        <div id="offline" class="offline">Connecting to the computer…</div>
+        <div id="nowbar" class="nowbar hidden">
+          <span class="label">NOW</span>
+          <span id="now-text"></span>
+        </div>
+      </div>
+      <ol id="captions" class="captions" aria-live="polite"></ol>
+    </section>
+
+    <aside class="panel">
+      <div class="phase">
+        <div id="phase-label" class="phase-label">…</div>
+        <div id="countdown" class="countdown"></div>
+        <div id="phase-hint" class="phase-hint"></div>
+      </div>
+
+      <form id="suggest" class="suggest" autocomplete="off">
+        <label for="suggest-input">What should it do next?</label>
+        <div class="row">
+          <input id="suggest-input" maxlength="140" placeholder="e.g. write a breakup letter to Excel">
+          <button type="submit">Suggest</button>
+        </div>
+        <div class="meta"><span id="suggest-msg"></span><span id="chars">0/140</span></div>
+      </form>
+
+      <ul id="suggestions" class="suggestions"></ul>
+    </aside>
+  </main>
+
+  <section class="history">
+    <h2>Previously on Everyone's Computer</h2>
+    <div id="history" class="cards"></div>
+  </section>
+
+  <footer>No signup. Be weird, not cruel: suggestions are checked before anyone sees them.</footer>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

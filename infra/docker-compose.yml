@@ -1,56 +1,42 @@
 name: everyones-computer
 
 services:
-  web:
-    build: ../apps/web
+  # Web page, WebSocket room, agent loop, moderation
+  server:
+    build:
+      context: ..
+      dockerfile: apps/server/Dockerfile
     env_file: ../.env
-    ports: ["3000:3000"]
-    depends_on: [realtime]
+    environment:
+      SANDBOX_URL: http://sandbox:7070
+    ports: ["${PORT:-3000}:3000"]
+    volumes: [ec-data:/data]
+    networks: [default, sandbox_net]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on: [sandbox]
+    restart: unless-stopped
 
-  realtime:
-    build: ../apps/realtime
-    env_file: ../.env
-    ports: ["8080:8080"]
-    depends_on: [redis, postgres, moderation]
-
-  moderation:
-    build: ../services/moderation
-    env_file: ../.env
-
-  agent:
-    build: ../services/agent
-    env_file: ../.env
-    depends_on: [sandbox, redis]
-
+  # The shared computer. Only on the internal network: its one way out is the proxy.
   sandbox:
     build: ../services/sandbox
-    shm_size: 1gb
+    image: ec-sandbox
+    shm_size: 2gb
     networks: [sandbox_net]
+    depends_on: [proxy]
+    restart: unless-stopped
 
-  streamer:
-    image: livekit/ingress:latest
-    env_file: ../.env
-    depends_on: [sandbox]
-    networks: [sandbox_net, default]
-
+  # Egress proxy: open web, web ports only, bandwidth capped, short blocklist
   proxy:
     image: ubuntu/squid:latest
     volumes:
       - ./proxy/squid.conf:/etc/squid/squid.conf:ro
       - ./proxy/blocklist.txt:/etc/squid/blocklist.txt:ro
-    networks: [sandbox_net, default]
-
-  redis:
-    image: redis:7-alpine
-
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: ec
-      POSTGRES_PASSWORD: ec
-      POSTGRES_DB: ec
+    networks: [default, sandbox_net]
+    restart: unless-stopped
 
 networks:
-  # The sandbox can only reach the proxy. No direct internet.
   sandbox_net:
     internal: true
+
+volumes:
+  ec-data:
