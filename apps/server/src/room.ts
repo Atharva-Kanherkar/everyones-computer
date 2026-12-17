@@ -45,6 +45,7 @@ export class Room {
   private roundId = 0
   private endsAt = 0
   private votingStartedAt = Date.now()
+  private watchedSince = 0 // when the room last went from empty to watched
   private instruction: string | undefined
   private autoPicked = false
   private suggestions = new Map<string, Suggestion & { by: string }>()
@@ -77,6 +78,7 @@ export class Room {
   // --- viewers -------------------------------------------------------------
 
   join(v: Viewer) {
+    if (this.viewers.size === 0) this.watchedSince = Date.now()
     this.viewers.add(v)
     v.send({ type: 'hello', clientId: v.clientId, history: this.recentHistory(), steps: this.steps })
     v.send({ type: 'round', state: this.stateFor(v) })
@@ -175,7 +177,7 @@ export class Room {
     } else if (
       this.suggestions.size === 0 &&
       this.viewers.size > 0 &&
-      now - this.votingStartedAt >= config.autoPickSeconds * 1000
+      now - Math.max(this.votingStartedAt, this.watchedSince) >= config.autoPickSeconds * 1000
     ) {
       const seed = SEEDS[Math.floor(Math.random() * SEEDS.length)]
       void this.run(seed, true)
@@ -210,12 +212,14 @@ export class Room {
     this.skip = controller
     const timer = setTimeout(() => controller.abort(), config.agentMaxSeconds * 1000)
     let stepNo = 0
+    let moveNo = 0
     let result: Pick<RoundResult, 'summary' | 'outcome' | 'steps'>
     try {
       result = await runAgent(instruction, {
         signal: controller.signal,
         step: (kind, text) => {
-          const step: AgentStep = { roundId, step: ++stepNo, kind, text, at: Date.now() }
+          stepNo++
+          const step: AgentStep = { roundId, step: kind === 'action' ? ++moveNo : 0, kind, text, at: Date.now() }
           this.steps.push(step)
           if (this.steps.length > 200) this.steps.shift()
           this.broadcast({ type: 'step', step })

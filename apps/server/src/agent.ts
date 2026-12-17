@@ -37,6 +37,11 @@ function instructions(): string {
   ].join('\n')
 }
 
+const cleanThought = (t: string) => {
+  const flat = t.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()
+  return flat.length > 220 ? flat.slice(0, 217) + '...' : flat
+}
+
 const dataUrl = (png: Buffer) => `data:image/png;base64,${png.toString('base64')}`
 
 const KEY_LABEL: Record<string, string> = { CTRL: 'Ctrl', CONTROL: 'Ctrl', ALT: 'Alt', SHIFT: 'Shift', ENTER: 'Enter', RETURN: 'Enter', ESC: 'Esc', ESCAPE: 'Esc', META: 'Super', CMD: 'Super', TAB: 'Tab', BACKSPACE: 'Backspace', SPACE: 'Space' }
@@ -48,8 +53,13 @@ export function describe(a: ComputerAction): string {
       return a.button === 'right' ? `right-clicking at (${x}, ${y})` : `clicking at (${x}, ${y})`
     case 'double_click':
       return `double-clicking at (${x}, ${y})`
-    case 'drag':
-      return 'dragging something'
+    case 'drag': {
+      const pts = ((a.path as Array<[number, number] | { x: number; y: number }>) ?? []).map((p) =>
+        Array.isArray(p) ? p : [p.x, p.y],
+      )
+      const [f, l] = [pts[0], pts[pts.length - 1]]
+      return f && l ? `dragging from (${f[0]}, ${f[1]}) to (${l[0]}, ${l[1]})` : 'dragging'
+    }
     case 'move':
       return `moving the mouse to (${x}, ${y})`
     case 'scroll': {
@@ -86,9 +96,70 @@ type OutputItem = {
   summary?: Array<{ text?: string }>
   content?: Array<{ type: string; text?: string; refusal?: string }>
 }
-type ResponseLike = { id: string; output: OutputItem[]; output_text?: string }
+type ResponseLike = {
+  id: string
+  output: OutputItem[]
+  output_text?: string
+  usage?: { input_tokens?: number; output_tokens?: number }
+}
 
 async function runOpenAI(instruction: string, hooks: AgentHooks): Promise<AgentRun> {
+  const usage = { input: 0, output: 0, calls: 0, moves: 0 }
+  const started = Date.now()
+  let run: AgentRun
+  try {
+    run = await loop(instruction, hooks, usage)
+  } catch (err) {
+    if (!hooks.signal.aborted || hooks.signal.reason === 'admin') throw err
+    run = { summary: '', outcome: 'timeout', steps: usage.moves }
+  }
+  const thin = run.summary.split(/\s+/).filter(Boolean).length < 5
+  if (run.outcome === 'timeout' || (run.outcome === 'done' && thin)) {
+    const fallback = run.outcome === 'timeout' ? 'Ran out of time.' : run.summary || 'Done.'
+    run.summary = await wrapUp(instruction, usage, run.outcome === 'timeout').catch(() => fallback)
+  }
+  const cost = (usage.input * 1 + usage.output * 5) / 1e6 // gpt-6.1-terra list price
+  console.log(
+    `[agent] ${run.outcome} in ${Math.round((Date.now() - started) / 1000)}s, ${run.steps} moves, ${usage.calls} model calls, ` +
+      `${usage.input} in / ${usage.output} out tokens (~$${cost.toFixed(3)} at Terra prices)`,
+  )
+  return run
+}
+
+/** Ask for a one-line recap of what is on screen (when cut off, or when the model's own recap was too thin). */
+async function wrapUp(
+  instruction: string,
+  usage: { input: number; output: number; calls: number; moves: number },
+  cutOff: boolean,
+) {
+  const res = (await openai().responses.create(
+    {
+      model: config.openai.model,
+      input: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text: `You were driving a shared computer live for the internet. The crowd asked: "${instruction}". ${cutOff ? 'You ran out of moves.' : 'You just finished.'} This is the screen now. In one short, funny sentence (under 20 words), say what you managed to do. No quotes.`,
+            },
+            { type: 'input_image', image_url: dataUrl(await sandbox.screenshot()), detail: 'low' },
+          ],
+        },
+      ],
+    } as never,
+    { signal: AbortSignal.timeout(20_000) },
+  )) as unknown as ResponseLike
+  usage.input += res.usage?.input_tokens ?? 0
+  usage.output += res.usage?.output_tokens ?? 0
+  return (res.output_text ?? '').trim() || 'Ran out of moves.'
+}
+
+async function loop(
+  instruction: string,
+  hooks: AgentHooks,
+  usage: { input: number; output: number; calls: number; moves: number },
+): Promise<AgentRun> {
   const client = openai()
   const { signal } = hooks
   let steps = 0
@@ -102,7 +173,13 @@ async function runOpenAI(instruction: string, hooks: AgentHooks): Promise<AgentR
         ...body,
       } as never,
       { signal },
-    ) as unknown as Promise<ResponseLike>
+    ).then((r) => {
+      const res = r as unknown as ResponseLike
+      usage.calls++
+      usage.input += res.usage?.input_tokens ?? 0
+      usage.output += res.usage?.output_tokens ?? 0
+      return res
+    })
 
   let response = await create({
     instructions: instructions(),
@@ -122,7 +199,7 @@ async function runOpenAI(instruction: string, hooks: AgentHooks): Promise<AgentR
     const calls: OutputItem[] = []
     for (const item of response.output) {
       if (item.type === 'reasoning') {
-        for (const s of item.summary ?? []) if (s.text) hooks.step('thought', s.text)
+        for (const s of item.summary ?? []) if (s.text) hooks.step('thought', cleanThought(s.text))
       } else if (item.type === 'message') {
         const text = (item.content ?? []).map((c) => c.text ?? c.refusal ?? '').join(' ').trim()
         if (text) lastText = text
@@ -145,12 +222,13 @@ async function runOpenAI(instruction: string, hooks: AgentHooks): Promise<AgentR
       }
       const actions = call.actions ?? (call.action ? [call.action] : [])
       for (const action of actions) {
-        if (signal.aborted) return { summary: 'Ran out of time.', outcome: 'timeout', steps }
+        if (signal.aborted) return { summary: '', outcome: 'timeout', steps }
         if (steps >= config.agentMaxSteps) {
-          return { summary: `Used all ${config.agentMaxSteps} moves.`, outcome: 'timeout', steps }
+          return { summary: '', outcome: 'timeout', steps }
         }
         if (action.type !== 'screenshot') {
           steps++
+          usage.moves = steps
           hooks.step('action', describe(action))
         }
         try {

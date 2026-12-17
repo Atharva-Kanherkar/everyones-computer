@@ -93,9 +93,11 @@ function renderRound() {
     label.textContent = `Live · round #${r.roundId}`
     hint.textContent = r.autoPicked ? 'Nobody suggested anything, so the AI picked.' : 'The crowd picked this. Watch it go.'
     nowText.textContent = r.instruction
+    nowbar.querySelector('.label').textContent = 'NOW'
     nowbar.classList.remove('hidden')
   } else if (r.phase === 'cooldown') {
     label.textContent = `Round #${r.roundId} done`
+    nowbar.querySelector('.label').textContent = 'JUST DID'
     hint.textContent = 'Next vote opens in a moment.'
   } else {
     label.textContent = 'Paused'

@@ -38,7 +38,7 @@ export const config = {
   // Round tuning
   voteSeconds: num('VOTE_SECONDS', 60),
   cooldownSeconds: num('COOLDOWN_SECONDS', 6),
-  agentMaxSteps: num('AGENT_MAX_STEPS', 40),
+  agentMaxSteps: num('AGENT_MAX_STEPS', 60),
   agentMaxSeconds: num('AGENT_MAX_SECONDS', 180),
   // If nobody suggests anything for this long while people are watching, the AI picks
   autoPickSeconds: num('AUTOPICK_SECONDS', 45),
