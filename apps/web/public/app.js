@@ -1,119 +1,89 @@
-// Everyone's Computer: the live page. Plain JS, no build step.
-// Messages are documented in packages/protocol/src/index.ts.
-
-const $ = (id) => document.getElementById(id)
+// Screen frames are binary. The rest of the room protocol is in packages/protocol.
+const $ = id => document.getElementById(id)
 const canvas = $('video')
 const ctx = canvas.getContext('2d', { alpha: false })
 const jpeg = $('jpeg')
 const input = $('suggest-input')
-
-let ws
-let round = null
-let retry = 500
-let SERVER = '' // '' = same origin (local). On Vercel, /api/wake returns the server's URL.
-let moves = 0
-
+const monitor = $('monitor')
+const guide = $('guide')
 const cid = localStorage.getItem('ec-cid') || crypto.randomUUID()
 localStorage.setItem('ec-cid', cid)
 
-const IDEAS = [
-  'Make a website for my cat',
-  'Write a breakup letter to Excel',
-  'Draw the internet as a cat in GIMP',
-  'Find the weirdest Wikipedia article and read it like a news anchor',
-  'Open 10 tabs of capybaras',
-  'Write a sea shanty about Linux',
-  'Plan a heist on a cookie jar in LibreOffice',
-  'Make ASCII art of a dragon in the terminal',
-  'Speedrun Wikipedia from Pizza to Philosophy',
-  'Write a podcast script about pigeons',
-  'Build a tiny game in the browser',
-  'Write a dramatic weather report for the desktop',
-]
-const shuffled = [...IDEAS].sort(() => Math.random() - 0.5)
+let round, ws, pending, toastTimer, wakeTimer
+let server = '', retry = 500, gotFrame = false, connected = false
+let rounds = [], moves = 0
 
-// --- connecting ---------------------------------------------------------------
-
-const BOOT_SCRIPT = [
-  [0, 'finding the computer'],
-  [1500, 'waking it up (it naps when nobody is watching)'],
-  [5000, 'resuming the virtual machine'],
-  [10000, 'starting the desktop'],
-  [18000, 'almost there'],
-]
-let bootTimers = []
-let gotFrame = false
-
-function bootLine(text) {
-  const ol = $('boot-lines')
-  ol.lastElementChild?.classList.add('done')
-  const li = document.createElement('li')
-  li.textContent = text
-  ol.append(li)
+function toast(text) {
+  clearTimeout(toastTimer)
+  $('toast').textContent = text
+  toastTimer = setTimeout(() => { $('toast').textContent = '' }, 3500)
 }
 
-function bootStart(reconnecting) {
-  gotFrame = false
-  bootTimers.forEach(clearTimeout)
-  $('boot').classList.remove('gone')
-  $('boot-lines').innerHTML = ''
-  const script = reconnecting ? [[0, 'signal lost, reconnecting'], ...BOOT_SCRIPT.slice(1)] : BOOT_SCRIPT
-  bootTimers = script.map(([ms, text]) => setTimeout(() => bootLine(text), ms))
-}
-
-function bootConnected() {
-  bootTimers.forEach(clearTimeout)
-  bootLine('tuning in to the live feed')
+function status(text, live = false) {
+  $('signal').classList.toggle('on', live)
+  $('status').textContent = text
+  $('audience').hidden = !connected
 }
 
 function onFrame() {
   if (gotFrame) return
   gotFrame = true
-  bootTimers.forEach(clearTimeout)
+  clearTimeout(wakeTimer)
   $('boot').classList.add('gone')
+  status('Live', true)
 }
 
-async function wake() {
-  try {
-    const res = await fetch('/api/wake', { cache: 'no-store' })
-    if (res.status === 404) return '' // served by the server itself
-    const body = await res.json()
-    if (!res.ok || !body.server) throw new Error(body.error || 'wake failed')
-    return body.server
-  } catch {
-    await new Promise((r) => setTimeout(r, 3000))
-    return wake()
-  }
+function reconnect() {
+  clearTimeout(wakeTimer)
+  video.needKey = true
+  gotFrame = connected = false
+  server = ''
+  if (pending) toast('Connection lost. Check the vote before resending.')
+  pending = null
+  updateForm()
+  status('Reconnecting…')
+  setTimeout(connect, retry)
+  retry = Math.min(retry * 2, 8000)
 }
 
 async function connect() {
-  SERVER = await wake()
-  const base = SERVER || location.origin
-  const q = new URLSearchParams({ cid })
-  if (video.mode === 'jpeg') q.set('v', 'jpeg')
-  ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws?${q}`)
-  ws.binaryType = 'arraybuffer'
-  ws.onopen = () => {
-    retry = 500
-    bootConnected()
-  }
-  ws.onmessage = (ev) => (typeof ev.data === 'string' ? handle(JSON.parse(ev.data)) : onBinary(ev.data))
-  ws.onclose = () => {
-    video.needKey = true
-    SERVER = ''
-    bootStart(true)
-    setTimeout(connect, retry)
-    retry = Math.min(retry * 2, 8000)
+  try {
+    const res = await fetch('/api/wake', { cache: 'no-store', signal: AbortSignal.timeout(65000) })
+    if (res.status !== 404) {
+      if (!res.ok) throw new Error('Waking up')
+      server = (await res.json()).server
+      if (typeof server !== 'string') throw new Error('Server unavailable')
+    }
+    const q = new URLSearchParams({ cid })
+    if (video.mode === 'jpeg') q.set('v', 'jpeg')
+    ws = new WebSocket((server || location.origin).replace(/^http/, 'ws') + '/ws?' + q)
+    ws.binaryType = 'arraybuffer'
+    ws.onopen = () => {
+      clearTimeout(wakeTimer)
+      retry = 500
+      status('Starting stream…')
+      wakeTimer = setTimeout(() => {
+        if (!gotFrame && video.mode === 'h264') {
+          video.mode = 'jpeg'
+          ws.close()
+        } else if (!gotFrame) status('Waiting for the desktop…')
+      }, 15000)
+    }
+    ws.onmessage = ev => typeof ev.data === 'string' ? handle(JSON.parse(ev.data)) : onBinary(ev.data)
+    ws.onclose = reconnect
+  } catch {
+    reconnect()
   }
 }
 
-function send(m) {
-  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m))
+function send(message) {
+  if (!connected || ws?.readyState !== WebSocket.OPEN) {
+    toast('Reconnecting. Please try again in a moment.')
+    return false
+  }
+  ws.send(JSON.stringify(message))
+  return true
 }
-
-// --- video ----------------------------------------------------------------------
-// The server sends H.264 frames ([1 byte kind][Annex B]); we decode them with WebCodecs.
-// Browsers without it get JPEG snapshots instead.
 
 const video = { mode: 'h264', decoder: null, codec: '', needKey: true, ts: 0, errors: 0 }
 
@@ -147,6 +117,8 @@ function newDecoder(codec) {
         canvas.width = frame.displayWidth
         canvas.height = frame.displayHeight
       }
+      jpeg.hidden = true
+      canvas.hidden = false
       ctx.drawImage(frame, 0, 0)
       frame.close()
       onFrame()
@@ -196,442 +168,341 @@ function showJpeg(data) {
     onFrame()
   }
   jpeg.src = url
-  jpeg.classList.remove('hidden')
-  canvas.classList.add('hidden')
+  jpeg.hidden = false
+  canvas.hidden = true
 }
-
-// --- messages ---------------------------------------------------------------------
 
 function handle(m) {
   switch (m.type) {
     case 'hello':
-      renderHistory(m.history)
-      resetLog()
-      m.steps.forEach((s) => addStep(s, false))
+      rounds = m.history
+      renderHistory()
+      clearActivity()
+      m.steps.forEach(step => addStep(step, false))
       break
-    case 'round': {
-      const prev = round
+    case 'round':
+      if (connected && m.state.phase === 'running' && round?.phase !== 'running') clearActivity()
+      connected = true
       round = m.state
-      if (round.phase === 'running' && prev && (prev.roundId !== round.roundId || prev.phase !== 'running')) {
-        resetLog()
-        hideResult()
-      }
+      $('audience').hidden = false
       renderRound()
       break
-    }
     case 'step':
       addStep(m.step, true)
       break
     case 'result':
-      showResult(m.result)
-      prependHistory(m.result)
+      rounds = [m.result, ...rounds].slice(0, 20)
+      renderHistory()
       break
     case 'viewers':
-      $('viewers').textContent = m.count
+      $('viewers').textContent = m.count + ' watching'
       break
     case 'rejected':
-      note(m.reason, 'err')
-      toast(m.reason, 'err')
+      pending = null
+      updateForm()
+      toast(m.reason)
       break
     case 'ok':
       if (m.what === 'suggested') {
-        input.value = ''
-        updateChars()
-        note('Added. Your vote is on it.', 'ok')
-        toast('Your idea is in. Get people to vote for it!', 'ok')
+        if (input.value === pending) input.value = ''
+        pending = null
+        updateForm()
+        toast('Idea added to the vote')
       }
       break
   }
 }
 
-// --- round ------------------------------------------------------------------------
-
-const quote = (s) => `“${s}”`
-
 function renderRound() {
-  const r = round
-  const label = $('phase-label')
-  const title = $('phase-title')
-  const hint = $('phase-hint')
-  const voting = r.phase === 'voting'
-  const resting = voting && r.endsAt === -1
-
-  $('suggest-btn').disabled = !voting
-  input.disabled = !voting
-  document.querySelectorAll('.chip').forEach((c) => (c.disabled = !voting))
-  label.classList.toggle('hot', r.phase === 'running')
-  $('hud-round').textContent = `Round #${r.roundId}`
-
-  if (resting) {
-    label.textContent = 'Resting'
-    title.textContent = 'Out of AI budget for today'
-    hint.textContent = 'The computer is resting until midnight UTC. Ideas you add now still count.'
-  } else if (voting && r.endsAt) {
-    label.textContent = `Round #${r.roundId} · voting`
-    title.textContent = 'Pick what happens next'
-    hint.textContent = 'Most votes wins when the timer runs out. Then the AI does it, live.'
-  } else if (voting) {
-    label.textContent = `Round #${r.roundId} · open`
-    title.textContent = 'Your move'
-    hint.textContent = r.autoPickAt
-      ? 'Suggest something. If nobody does before the timer ends, the AI picks for itself.'
-      : 'Suggest something. The vote starts with the first idea.'
-  } else if (r.phase === 'running') {
-    label.textContent = `Round #${r.roundId} · live`
-    title.textContent = quote(r.instruction)
-    hint.textContent = r.autoPicked ? 'Nobody suggested anything, so the AI picked this.' : 'The crowd picked this. Watch it go.'
-  } else if (r.phase === 'cooldown') {
-    label.textContent = `Round #${r.roundId} · done`
-    title.textContent = quote(r.instruction)
-    hint.textContent = 'Next vote opens in a moment.'
+  const { phase, roundId, instruction, suggestions, autoPicked, endsAt } = round
+  const voting = phase === 'voting'
+  const resting = voting && endsAt === -1
+  const picking = voting && !endsAt
+  const result = phase === 'cooldown' && rounds.find(r => r.roundId === roundId)
+  $('panel').dataset.phase = phase
+  $('round-name').textContent = 'Round ' + roundId
+  $('voting').hidden = !voting
+  $('running').hidden = phase !== 'running'
+  $('result').hidden = !result
+  let title, hint
+  if (voting) {
+    title = resting ? 'Back at midnight' : 'What’s next?'
+    hint = resting ? 'Today’s AI budget is used up. Keep voting for the next round at midnight UTC.'
+      : picking ? 'Suggest a task for the AI. The idea with the most votes wins.'
+      : 'Vote for a task or add your own. The AI will try the winning idea live.'
+    renderSuggestions(suggestions)
+  } else if (phase === 'paused') {
+    title = 'Taking a break'
+    hint = 'Voting will reopen when the computer resumes.'
   } else {
-    label.textContent = 'Paused'
-    title.textContent = 'Taking a short break'
-    hint.textContent = 'The computer will be back soon.'
+    title = instruction
+    hint = phase === 'running' ? (autoPicked ? 'The AI chose this task.' : 'Chosen by viewers.') : ''
+    if (result) {
+      $('result-summary').textContent = result.summary
+      $('result-link').href = '/r/' + roundId
+      $('result-share').onclick = () => share(location.origin + '/r/' + roundId, instruction)
+    }
   }
-
-  // Caption strip under the screen
-  const subLabel = $('sub-label')
-  const subText = $('sub-instruction')
-  if (r.phase === 'running' || r.phase === 'cooldown') {
-    subLabel.textContent = r.phase === 'running' ? 'NOW' : 'JUST DID'
-    subLabel.className = `tag ${r.phase === 'running' ? 'tag-hot' : 'tag-accent'}`
-    subText.textContent = r.instruction
-  } else {
-    subLabel.textContent = resting ? 'RESTING' : voting ? 'VOTE' : 'PAUSED'
-    subLabel.className = 'tag'
-    subText.textContent = resting
-      ? 'Out of AI budget for today. Back at midnight UTC.'
-      : voting
-        ? r.suggestions.length ? `Voting on ${r.suggestions.length} idea${r.suggestions.length === 1 ? '' : 's'}. Pick one →` : 'What should the AI do next? Suggest it →'
-        : 'Taking a short break'
-    $('sub-step').textContent = ''
-  }
-  if (!voting) input.placeholder = 'Suggestions open after this round'
-  else if (input.placeholder.startsWith('Suggestions open')) input.placeholder = shuffled[0]
-  document.title = r.phase === 'running' ? `🔴 ${quote(r.instruction)} · Everyone's Computer` : "Everyone's Computer"
-  renderSuggestions()
+  $('phase-title').textContent = title
+  $('phase-hint').textContent = hint
+  $('phase-hint').hidden = !hint
+  $('timer-label').textContent = voting ? (picking ? 'AI picks in' : 'Voting ends in')
+    : phase === 'running' ? 'Time left' : 'Next vote in'
+  document.title = phase === 'running' ? instruction + ' · Everyone’s Computer' : 'Everyone’s Computer'
+  updateForm()
   tick()
 }
 
-function timer() {
-  const r = round
-  if (!r) return null
-  if (r.phase === 'voting' && r.endsAt === -1) return null
-  if (r.phase === 'voting' && !r.endsAt) return r.autoPickAt ? { end: r.autoPickAt, total: r.duration } : null
-  if (r.phase === 'paused' || !r.endsAt) return null
-  return { end: r.endsAt, total: r.duration }
-}
-
 function tick() {
-  const el = $('countdown')
-  const fill = $('bar-fill')
-  const t = timer()
-  if (!t) {
-    el.textContent = ''
-    fill.style.width = '0%'
-    return
+  if (!round) return
+  const end = round.autoPickAt || round.endsAt
+  $('timing').hidden = !connected || end <= 0
+  if ($('timing').hidden) return
+  const left = Math.max(0, end - Date.now())
+  const seconds = Math.ceil(left / 1000)
+  $('countdown').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+  $('clock').style.setProperty('--left', Math.min(100, left / round.duration * 100) + '%')
+  if (!seconds) {
+    $('timer-label').textContent = round.autoPickAt ? 'AI is choosing…' : round.phase === 'running' ? 'Finishing…' : 'Starting…'
+    $('countdown').textContent = ''
   }
-  const left = Math.max(0, t.end - Date.now())
-  const s = Math.ceil(left / 1000)
-  el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-  el.classList.toggle('urgent', round.phase === 'voting' && s <= 10)
-  const pct = t.total ? Math.min(100, Math.max(0, 100 - (left / t.total) * 100)) : 0
-  fill.style.width = `${pct}%`
-  fill.classList.toggle('hot', round.phase === 'running')
 }
-setInterval(tick, 250)
 
-// --- votes ------------------------------------------------------------------------
+const ideas = [
+  'Build a tiny sunset simulator',
+  'Draw a cat in a spacesuit',
+  'Make a website for a ghost town',
+  'Design a flag for the internet',
+  'Make a pixel art aquarium',
+  'Find a photo of a volcano from space',
+  'Build a piano for computer keys',
+  'Draw a map of a fictional island',
+  'Open a café for nocturnal animals',
+  'Make a clock out of falling sand',
+  'Turn the desktop into a postcard',
+  'Write a love letter to the printer',
+]
+let exampleIndex = 0
+function examples() {
+  const list = ideas.slice(exampleIndex, exampleIndex + 3)
+  exampleIndex = (exampleIndex + 3) % ideas.length
+  $('examples').replaceChildren(...list.map(text => {
+    const li = document.createElement('li')
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'example'
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 18 6 6m0 10V6h10"/></svg>'
+    button.prepend(text)
+    button.onclick = () => {
+      input.value = text
+      input.focus()
+      updateForm()
+    }
+    li.append(button)
+    return li
+  }))
+}
+$('shuffle').onclick = examples
 
-const items = new Map()
-
-function renderSuggestions() {
+function renderSuggestions(list) {
+  const empty = !list.length
   const ul = $('suggestions')
-  const voting = round?.phase === 'voting'
-  const list = voting ? round.suggestions : []
-  const total = list.reduce((a, s) => a + s.votes, 0)
-  $('vote-count').textContent = list.length ? `${list.length} idea${list.length === 1 ? '' : 's'} · ${total} vote${total === 1 ? '' : 's'}` : ''
-  if (list.length === 0) {
-    items.clear()
-    ul.innerHTML = `<li class="empty">${voting ? 'No ideas yet. Be the first!<br>Anything goes, within reason.' : 'Voting opens again when this round ends.'}</li>`
-    return
-  }
-  ul.querySelector('.empty')?.remove()
-  const max = Math.max(1, ...list.map((s) => s.votes))
-  const seen = new Set()
-  list.forEach((s, i) => {
-    let li = items.get(s.id)
-    if (!li) {
-      li = document.createElement('li')
-      li.innerHTML = '<div class="fill"></div><div class="text"><div class="t"></div><div class="tags"></div></div><button class="vote" type="button"><span class="count"></span><span class="lbl"></span></button>'
-      li.querySelector('.vote').onclick = () => send({ type: 'vote', suggestionId: s.id })
-      items.set(s.id, li)
+  $('examples').hidden = $('shuffle').hidden = !empty
+  ul.hidden = empty
+  $('ideas-title').textContent = empty ? 'Try an idea' : 'Up for vote'
+  const total = list.reduce((n, item) => n + item.votes, 0)
+  $('vote-count').textContent = empty ? '' : total + (total === 1 ? ' vote' : ' votes')
+  const active = document.activeElement?.dataset.idea
+  const nodes = list.map((s, i) => {
+    const li = document.createElement('li')
+    const button = document.createElement('button')
+    button.className = 'vote'
+    button.dataset.idea = s.id
+    button.type = 'button'
+    button.setAttribute('aria-pressed', String(!!s.voted))
+    button.innerHTML = '<span class="text"></span><span class="count"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 15 7-7 7 7"/></svg></span>'
+    const label = button.querySelector('.text')
+    label.textContent = s.text
+    const leading = i === 0 && list.length > 1 && s.votes > list[1].votes
+    if (leading || s.mine) {
+      const meta = document.createElement('span')
+      meta.className = 'metadata'
+      meta.textContent = [s.mine && 'Your idea', leading && 'Leading'].filter(Boolean).join(' · ')
+      label.append(meta)
     }
-    li.classList.toggle('voted', !!s.voted)
-    li.querySelector('.fill').style.width = `${(s.votes / max) * 100}%`
-    li.querySelector('.t').textContent = s.text
-    li.querySelector('.count').textContent = s.votes
-    li.querySelector('.lbl').textContent = s.voted ? '✓ VOTED' : 'VOTE'
-    const tags = []
-    if (i === 0 && s.votes > 0 && list.length > 1 && s.votes > list[1].votes) tags.push('<span class="tag tag-accent">Leading</span>')
-    if (s.mine) tags.push('<span class="tag tag-violet">Yours</span>')
-    li.querySelector('.tags').innerHTML = tags.join('')
-    if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] ?? null)
-    seen.add(s.id)
+    button.querySelector('.count').append(String(s.votes))
+    button.setAttribute('aria-label', 'Vote for ' + s.text + ', ' + s.votes + (s.votes === 1 ? ' vote' : ' votes'))
+    button.onclick = () => {
+      if (!s.voted) send({ type: 'vote', suggestionId: s.id })
+    }
+    li.append(button)
+    return li
   })
-  for (const [id, li] of items) {
-    if (!seen.has(id)) {
-      li.remove()
-      items.delete(id)
-    }
+  ul.replaceChildren(...nodes)
+  if (active) nodes.find(li => li.firstChild.dataset.idea === active)?.firstChild.focus({ preventScroll: true })
+}
+
+function updateForm() {
+  $('chars').textContent = input.value.length + ' / 140'
+  $('suggest-btn').disabled = !connected || !!pending || round?.phase !== 'voting'
+  $('submit-text').textContent = pending ? 'Checking…' : !connected ? 'Connecting' : 'Suggest'
+}
+input.oninput = updateForm
+input.onkeydown = event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault()
+    $('suggest').requestSubmit()
+  }
+}
+$('suggest').onsubmit = event => {
+  event.preventDefault()
+  if (pending || round?.phase !== 'voting') return
+  const text = input.value.trim()
+  if (text.length < 3) {
+    input.focus()
+    return toast('Type at least 3 characters.')
+  }
+  if (send({ type: 'suggest', text })) {
+    pending = input.value
+    updateForm()
   }
 }
 
-// --- AI log, subtitle, click markers ------------------------------------------------
-
-const ACTION_TAG = {
-  click: ['click', 'tag-accent'],
-  double_click: ['2× click', 'tag-accent'],
-  drag: ['drag', 'tag-accent'],
-  move: ['move', 'tag-violet'],
-  scroll: ['scroll', 'tag-violet'],
-  type: ['type', 'tag-sky'],
-  keypress: ['key', 'tag-sky'],
-  wait: ['wait', ''],
-  screenshot: ['look', ''],
-}
-
-function tagFor(step) {
-  if (step.kind === 'thought') return ['think', 'tag-violet']
-  if (step.kind === 'note') return ['says', 'tag-accent']
-  return ACTION_TAG[step.action] ?? ['do', '']
-}
-
-function tagEl([text, cls]) {
-  const t = document.createElement('span')
-  t.className = `tag ${cls}`
-  t.textContent = text
-  return t
-}
-
-function resetLog() {
-  moves = 0
-  $('log').innerHTML = '<li class="empty">The AI log shows up here when a round starts.</li>'
+function clearActivity() {
+  $('log').replaceChildren()
   $('moves').textContent = ''
-  $('sub-step').textContent = ''
+  moves = 0
 }
 
 function addStep(step, live) {
   const log = $('log')
-  log.querySelector('.empty')?.remove()
-  if (step.kind === 'action') moves = Math.max(moves, step.step)
-  $('moves').textContent = moves ? `${moves} move${moves === 1 ? '' : 's'}` : ''
-
+  if (step.kind === 'action') {
+    moves = Math.max(step.step, moves)
+    $('moves').textContent = moves + (moves === 1 ? ' move' : ' moves')
+  }
   const li = document.createElement('li')
-  li.className = step.kind
   const n = document.createElement('span')
   n.className = 'n'
-  n.textContent = step.kind === 'action' ? `#${step.step}` : ''
-  li.append(n, tagEl(tagFor(step)), document.createTextNode(step.text))
+  n.textContent = step.kind === 'action' ? String(step.step).padStart(2, '0') : '·'
+  const text = document.createElement('span')
+  text.textContent = step.text.charAt(0).toUpperCase() + step.text.slice(1)
+  li.append(n, text)
   log.prepend(li)
   while (log.children.length > 60) log.lastChild.remove()
 
-  if (!live) return
-  const sub = $('sub-step')
-  sub.className = `sub-step ${step.kind}`
-  sub.replaceChildren(tagEl(tagFor(step)), document.createTextNode(step.text))
-  if (typeof step.x === 'number') marker(step)
+  if (live && typeof step.x === 'number' && step.action !== 'move') {
+    setTimeout(() => {
+      const mark = document.createElement('i')
+      mark.className = 'marker'
+      mark.style.left = step.x * 100 + '%'
+      mark.style.top = step.y * 100 + '%'
+      $('markers').append(mark)
+      setTimeout(() => mark.remove(), 900)
+    }, 400)
+  }
 }
 
-const MARK_LABEL = { click: 'click', double_click: 'double click', drag: 'drop', scroll: 'scroll' }
-function marker(step) {
-  // The step arrives a moment before the cursor gets there on the video
-  setTimeout(() => {
-    const right = /right-click/.test(step.text)
-    const el = document.createElement('div')
-    el.className = `marker ${step.action ?? ''} ${right ? 'right' : ''}`
-    el.style.left = `${step.x * 100}%`
-    el.style.top = `${step.y * 100}%`
-    const label = right ? 'right click' : MARK_LABEL[step.action]
-    if (label) {
-      const l = document.createElement('span')
-      l.className = 'mlabel'
-      l.textContent = label
-      el.append(l)
-    }
-    $('markers').append(el)
-    setTimeout(() => el.remove(), 1600)
-  }, 450)
-}
-
-// --- result card ------------------------------------------------------------------
-
-const OUTCOME = {
-  done: ['Done', 'tag-accent'],
-  timeout: ['Ran out of time', ''],
-  refused: ['The AI refused', 'tag-hot'],
-  error: ['Crashed', 'tag-hot'],
-  skipped: ['Skipped', ''],
-}
-let resultTimer
-
-function showResult(r) {
-  $('result-kicker').textContent = `Round #${r.roundId} · ${OUTCOME[r.outcome]?.[0] ?? r.outcome} · ${r.steps} moves`
-  $('result-summary').textContent = r.summary
-  $('result-link').href = `/r/${r.roundId}`
-  $('result-share').onclick = () => share(`${location.origin}/r/${r.roundId}`, `${quote(r.instruction)} on Everyone's Computer`)
-  $('result').classList.remove('hidden')
-  clearTimeout(resultTimer)
-  resultTimer = setTimeout(hideResult, 12_000)
-}
-
-function hideResult() {
-  clearTimeout(resultTimer)
-  $('result').classList.add('hidden')
-}
-
-// --- history ----------------------------------------------------------------------
-
+const outcomes = { timeout: 'Out of time', refused: 'Stopped', error: 'Interrupted', skipped: 'Skipped' }
 function ago(ts) {
   const s = Math.max(0, (Date.now() - ts) / 1000)
-  if (s < 60) return 'just now'
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
-  return `${Math.floor(s / 86400)}d ago`
+  if (s < 60) return 'Just now'
+  if (s < 3600) return Math.floor(s / 60) + 'm ago'
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago'
+  return Math.floor(s / 86400) + 'd ago'
 }
 
-function card(r) {
-  const a = document.createElement('a')
-  a.className = 'card-r'
-  a.href = `/r/${r.roundId}`
-  a.innerHTML = '<div class="thumb"><img loading="lazy" alt=""></div><div class="body"><div class="inst"></div><div class="sum"></div><div class="foot"></div></div>'
-  a.querySelector('img').src = `/r/${r.roundId}/thumb.jpg`
-  const status = tagEl(OUTCOME[r.outcome] ?? [r.outcome, ''])
-  status.classList.add('status')
-  a.querySelector('.thumb').append(status)
-  a.querySelector('.inst').textContent = quote(r.instruction)
-  a.querySelector('.sum').textContent = r.summary
-  a.querySelector('.foot').textContent = `#${r.roundId} · ${r.steps} moves · ${ago(r.endedAt)}${r.autoPicked ? ' · AI picked' : ''}`
-  return a
+function renderHistory() {
+  $('archive').hidden = rounds.length === 0
+  const expanded = $('more').getAttribute('aria-expanded') === 'true'
+  $('more').hidden = rounds.length <= 4
+  $('more').textContent = expanded ? 'Show less' : 'Show all (' + rounds.length + ')'
+  $('history').replaceChildren(...rounds.slice(0, expanded ? rounds.length : 4).map(r => {
+    const li = document.createElement('li')
+    const a = document.createElement('a')
+    a.href = '/r/' + r.roundId
+    a.innerHTML = '<img loading="lazy" alt=""><div><div class="task"></div><div class="metadata"></div></div><time class="when"></time><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg>'
+    const thumb = a.querySelector('img')
+    thumb.onerror = () => { thumb.onerror = null; thumb.src = '/meadow.png' }
+    thumb.src = a.href + '/thumb.jpg'
+    a.querySelector('.task').textContent = r.instruction
+    a.querySelector('.metadata').textContent = ['Round ' + r.roundId, r.autoPicked ? 'AI pick' : 'Viewer pick', outcomes[r.outcome]].filter(Boolean).join(' · ')
+    a.querySelector('time').dateTime = new Date(r.endedAt).toISOString()
+    a.querySelector('time').textContent = ago(r.endedAt)
+    li.append(a)
+    return li
+  }))
+}
+$('more').onclick = () => {
+  $('more').setAttribute('aria-expanded', String($('more').getAttribute('aria-expanded') !== 'true'))
+  renderHistory()
 }
 
-function renderHistory(list) {
-  $('history').replaceChildren(...list.map(card))
-}
-
-function prependHistory(r) {
-  const el = $('history')
-  el.prepend(card(r))
-  while (el.children.length > 20) el.lastChild.remove()
-}
-
-// --- suggest form, chips, toasts ---------------------------------------------------
-
-function updateChars() {
-  $('chars').textContent = `${input.value.length}/140`
-}
-input.addEventListener('input', updateChars)
-
-let noteTimer
-function note(text, cls) {
-  const msg = $('suggest-msg')
-  msg.textContent = text
-  msg.className = cls
-  clearTimeout(noteTimer)
-  noteTimer = setTimeout(() => {
-    msg.innerHTML = 'Press <kbd>/</kbd> to type'
-    msg.className = 'muted'
-  }, 4000)
-}
-
-function toast(text, cls = '') {
-  const el = document.createElement('div')
-  el.className = `toast ${cls}`
-  el.textContent = text
-  $('toasts').append(el)
-  setTimeout(() => el.remove(), 3500)
-}
-
-$('suggest').addEventListener('submit', (e) => {
-  e.preventDefault()
-  const text = input.value.trim()
-  if (text.length < 3) return note('A bit longer, please.', 'err')
-  send({ type: 'suggest', text })
-})
-
-function renderChips() {
-  $('chips').replaceChildren(
-    ...shuffled.slice(0, 3).map((idea) => {
-      const b = document.createElement('button')
-      b.type = 'button'
-      b.className = 'chip'
-      b.textContent = idea
-      b.disabled = input.disabled
-      b.onclick = () => {
-        input.value = idea
-        updateChars()
-        input.focus()
-      }
-      return b
-    }),
-  )
-}
-
-let ideaIdx = 3
-setInterval(() => {
-  if (input.disabled || input.value || document.activeElement === input) return
-  input.placeholder = shuffled[ideaIdx++ % shuffled.length]
-}, 4000)
-
-// --- share, fullscreen, keys ------------------------------------------------------
-
-async function share(url = location.origin, title = "Everyone's Computer") {
+async function share(url = location.origin, title = 'Everyone’s Computer') {
   if (navigator.share && matchMedia('(pointer: coarse)').matches) {
     try {
-      await navigator.share({ title, url })
-    } catch {}
-    return
+      return await navigator.share({ title, url })
+    } catch (e) {
+      if (e.name === 'AbortError') return
+    }
   }
   try {
     await navigator.clipboard.writeText(url)
-    toast('Link copied', 'ok')
+    toast('Link copied')
   } catch {
     prompt('Copy this link', url)
   }
 }
 $('share').onclick = () => share()
-
-const monitor = $('monitor')
-function toggleFullscreen() {
-  if (document.fullscreenElement) document.exitFullscreen()
-  else monitor.requestFullscreen?.().catch(() => {})
+$('help').onclick = () => guide.showModal()
+$('dismiss').onclick = () => guide.close()
+guide.onclick = event => {
+  if (event.target !== guide) return
+  const { left, right, top, bottom } = guide.getBoundingClientRect()
+  if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) guide.close()
 }
-if (!monitor.requestFullscreen) $('fullscreen').classList.add('hidden')
-$('fullscreen').onclick = toggleFullscreen
 
-document.addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey) return
-  const typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')
-  if (e.key === '/' && !typing && !input.disabled) {
-    e.preventDefault()
+function toggleWide() {
+  const wide = $('room').classList.toggle('theater')
+  $('wide').setAttribute('aria-pressed', String(wide))
+}
+function updateFullscreen() {
+  const expanded = document.fullscreenElement || monitor.classList.contains('expanded')
+  $('fullscreen').setAttribute('aria-label', expanded ? 'Exit full screen' : 'Full screen')
+  $('fullscreen').title = expanded ? 'Exit full screen (F)' : 'Full screen (F)'
+
+}
+async function toggleFullscreen() {
+  if (document.fullscreenElement) return document.exitFullscreen()
+  if (!monitor.classList.contains('expanded') && monitor.requestFullscreen && document.fullscreenEnabled) {
+    try { return await monitor.requestFullscreen() } catch {}
+  }
+  monitor.classList.toggle('expanded')
+  updateFullscreen()
+}
+document.onfullscreenchange = updateFullscreen
+$('fullscreen').onclick = toggleFullscreen
+$('wide').onclick = toggleWide
+document.addEventListener('keydown', event => {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.repeat || guide.open) return
+  if (event.target === input) {
+    if (event.key === 'Escape') input.blur()
+    return
+  }
+  if (event.key === 'f' || (event.key === 'Escape' && monitor.classList.contains('expanded'))) toggleFullscreen()
+  else if (event.key === 't' && $('wide').offsetWidth) toggleWide()
+  else if (event.key === '/' && !$('voting').hidden && !document.fullscreenElement && !monitor.classList.contains('expanded')) {
+    event.preventDefault()
     input.focus()
-  } else if (e.key === 'f' && !typing) {
-    toggleFullscreen()
-  } else if (e.key === 'Escape' && typing) {
-    document.activeElement.blur()
   }
 })
 
-// --- start ------------------------------------------------------------------------
-
-resetLog()
-renderChips()
-bootStart(false)
+examples()
+updateForm()
+wakeTimer = setTimeout(() => status('Waking the computer…'), 1600)
 video.mode = await pickVideoMode()
 connect()
-
-// On Vercel, ping /api/wake every minute so a sleeping computer gets woken up again
+setInterval(tick, 250)
 setInterval(() => {
-  if (SERVER) fetch('/api/wake', { cache: 'no-store' }).catch(() => {})
+  if (server) fetch('/api/wake', { cache: 'no-store' }).catch(() => {})
+  document.querySelectorAll('.when').forEach(time => { time.textContent = ago(Date.parse(time.dateTime)) })
 }, 60_000)

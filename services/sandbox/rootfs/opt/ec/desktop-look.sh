@@ -3,21 +3,11 @@
 # smoothing (compresses well on video), and a branded wallpaper. Run before xfce4-session.
 #   desktop-look.sh <dir for the wallpaper>
 set -u
-DIR="${1:-/tmp}"
-W="${SCREEN_W:-1440}" H="${SCREEN_H:-900}"
+DIR="${1:-/opt/ec}"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/xfce4/xfconf/xfce-perchannel-xml"
-WALL="$DIR/wallpaper-${W}x${H}.png"
-mkdir -p "$CONF"
-
-if [ ! -s "$WALL" ]; then
-  IM=$(command -v magick || command -v convert)
-  BOLD=$(fc-match -f '%{file}' 'Inter:bold' 2>/dev/null) REG=$(fc-match -f '%{file}' 'Inter' 2>/dev/null)
-  "$IM" -size "${W}x${H}" radial-gradient:'#2b2257'-'#0a0a12' \
-    -gravity center \
-    -font "$BOLD" -pointsize $((W / 22)) -fill '#c6ff3d' -annotate +0-30 "EVERYONE'S COMPUTER" \
-    -font "$REG" -pointsize $((W / 64)) -fill '#ffffffb0' -annotate +0+$((H / 22)) "one computer  ·  run by an AI  ·  controlled by everyone" \
-    "$WALL" 2>/dev/null || true
-fi
+WALL="$DIR/meadow.png"
+mkdir -p "$CONF" "$HOME/Creations"
+if [ ! -s "$WALL" ]; then WALL=/usr/share/backgrounds/xfce/xfce-shapes.svg; fi
 
 cat > "$CONF/xsettings.xml" <<XML
 <?xml version="1.0" encoding="UTF-8"?>

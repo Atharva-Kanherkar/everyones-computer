@@ -7,11 +7,11 @@ Diagrams live in the Bridge note "Everyone's Computer: Architecture". This file 
 | Component | Job | Where |
 |---|---|---|
 | Server | Page, WebSocket room, suggestions, votes, round loop, agent, moderation, live frames, `/r/:id` pages | `apps/server` (Node, `ws`, `openai`) |
-| Page | Live screen, suggest box, votes, captions, history | `apps/web/public` |
+| Page | Live screen, theater and fullscreen controls, voting, activity, past rounds | `apps/web/public` |
 | Shared computer | XFCE at 1440x900 (Greybird theme, Inter, branded wallpaper) + Chrome + LibreOffice + GIMP, full sudo, control server on :7070 | `services/sandbox` (Docker), `apps/vercel/sandbox` (Vercel) |
 | Egress proxy | The computer's only way out: open web, ports 80/443 only, bandwidth cap | `infra/proxy` (Squid) |
 
-State is in memory plus `data/rounds.json` and `data/rounds/<id>/{before,after,thumb}.jpg` (Docker volume `ec-data`).
+The server stores round history in `data/rounds.json`, estimated daily model spend in `data/spend.json`, and screenshots in `data/rounds/<id>/{before,after,thumb}.jpg`. Docker uses the `ec-data` volume. The current vote is in memory.
 
 ## How the screen reaches viewers
 
@@ -36,28 +36,35 @@ The control server moves the mouse along an eased path (`GLIDE_MS`) so viewers c
    (local rules + OpenAI moderation, fails closed). One vote per viewer (cookie), max 5 per IP.
    Suggesting votes for your own idea; a duplicate idea counts as a vote.
 2. **Nobody suggests?** If people are watching and nothing comes in for `AUTOPICK_SECONDS`,
-   the AI picks from a list of seed ideas.
+   the model invents a task using the last five successful rounds as context. The server
+   moderates it and falls back to a curated idea if the request fails, times out or repeats a
+   recent task. A viewer suggestion takes priority. An empty room never starts an automatic round.
 3. **Running:** `agent.ts` sends the instruction and a screenshot to the Responses API with the
    `computer` tool (`AGENT_REASONING_EFFORT=low` by default for speed). It runs each returned
    action through the control server (xdotool), sends a new screenshot (Pillow, about 60 ms),
    and repeats until the model stops, `AGENT_MAX_STEPS`, or `AGENT_MAX_SECONDS`.
-   Every action becomes a live caption and, for pointer actions, a click marker.
+   The model also gets a `preview_page` tool to save self-contained HTML in `~/Creations` on
+   the desktop and open it in the browser. Each call creates a new file of at most 64 KiB.
+   The next computer observation lets it inspect the preview, try interactions and revise.
+   The voting panel switches to live activity during the run. Pointer actions get click markers.
    A round only starts if the desktop answers its health check.
-4. **Result:** before/after screenshots saved, `/r/:id` share page with OG image, history card.
+4. **Result:** before/after screenshots saved, `/r/:id` share page with OG image, entry in Past rounds.
 5. **Cooldown**, then the next vote. The computer keeps its state between rounds.
 
 ## Autonomy and limits
 
-Inside the machine the AI has full control: any site, any app, terminal, sudo, installs,
-signing up for accounts. "Sandbox" means isolated from the operator's machine and keys.
+The agent chooses apps and tools, can use a terminal with sudo, and can open sites in the
+browser. Its instructions keep projects local and rule out sign-ins, publishing, messaging and
+purchases. These are instructions to the model. The separate desktop isolates the operator’s
+machine and the API key. The public page streams the desktop and never runs the generated HTML.
 
-Limits outside the machine, all verified:
+Other controls and limitations
 
 1. **Suggestion filter** before anyone sees a suggestion
-2. **Web ports only (80/443):** the sandbox network is internal; the proxy is the only route out,
-   so `sudo` cannot get around it. Ports 25 (mail) and 22 (SSH) are refused
-3. **Bandwidth cap** (about 20 Mbit/s) in the proxy
-4. **Short blocklist** for clearly illegal targets (`infra/proxy/blocklist.txt`, fill before launch)
+2. **Web ports only (80/443)** in Docker, where the proxy is the only route out. The
+   Vercel desktop uses a best-effort local firewall that an administrator can change.
+3. **Bandwidth cap** (about 20 Mbit/s) in the Docker proxy
+4. **Short blocklist** in Docker for clearly illegal targets (`infra/proxy/blocklist.txt`, fill before launch)
 5. **No payment cards** on the machine
 6. **Kill switch:** `scripts/admin.sh pause`, and `npm run reset-computer` for a clean machine
 7. OpenAI's own safety checks: if the model asks for confirmation, the round ends (nobody is
@@ -65,7 +72,9 @@ Limits outside the machine, all verified:
 
 ## Cost shape
 
-One agent for everyone: model cost scales with rounds, not viewers. With `gpt-6.1-terra`
+Automatic picks use one extra short model request. The server records estimated spend across
+restarts and checks the limit between rounds. The estimate can overshoot on the last round.
+There is one agent shared by all viewers. With `gpt-6.1-terra`
 ($1 in / $5 out per 1M tokens) each step sends one 1440x900 screenshot (1440x900 is one of
 the sizes OpenAI reports strong computer-use results with). A typical round costs $0.01 to $0.05.
 Most of a round's time is the model: about 3 to 5 s per call. `OPENAI_SERVICE_TIER=priority`

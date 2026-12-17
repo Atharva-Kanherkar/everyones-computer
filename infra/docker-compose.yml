@@ -21,6 +21,8 @@ services:
     build: ../services/sandbox
     image: ec-sandbox
     shm_size: 2gb
+    volumes:
+      - ../apps/web/public/meadow.png:/opt/ec/meadow.png:ro
     networks: [sandbox_net]
     depends_on: [proxy]
     restart: unless-stopped

@@ -39,6 +39,7 @@ const TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
 }
 
 function cookieId(req: IncomingMessage): string | undefined {
@@ -92,17 +93,21 @@ function roundPage(r: RoundResult, base: string) {
 <title>${esc(title)} · Everyone's Computer</title>
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}">
 <meta property="og:image" content="${esc(img)}"><meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/computer.svg">
 <link rel="stylesheet" href="/style.css"></head>
-<body class="round-page"><main>
-<a class="brand" href="/"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="18" rx="3"/><rect x="12" y="25" width="8" height="3" rx="1"/></svg><span>EVERYONE'S COMPUTER</span></a>
-<p class="kicker">Round #${r.roundId} · ${OUTCOME[r.outcome]} · ${r.steps} moves${r.autoPicked ? ' · the AI picked this one' : ''}</p>
-<h1>${esc(title)}</h1>
+<body class="round-page">
+<header class="top wrap">
+  <a class="brand" href="/"><img src="/computer.svg" alt="" width="34" height="34">Everyone’s Computer</a>
+  <a class="primary" href="/">Watch live</a>
+</header>
+<main class="wrap">
+<p class="kicker">Round ${r.roundId} · ${r.autoPicked ? 'AI pick' : 'Viewer pick'} · ${r.steps} ${r.steps === 1 ? 'move' : 'moves'} · ${OUTCOME[r.outcome]}</p>
+<h1>${esc(r.instruction)}</h1>
 <p class="summary">${esc(r.summary)}</p>
 <div class="beforeafter">
-  <figure><img src="/r/${r.roundId}/before.jpg" alt="Screen before"><figcaption>Before</figcaption></figure>
-  <figure><img src="/r/${r.roundId}/after.jpg" alt="Screen after"><figcaption>After</figcaption></figure>
+  <figure><figcaption>Before</figcaption><a href="/r/${r.roundId}/before.jpg"><img src="/r/${r.roundId}/before.jpg" alt="View the desktop before the round at full size"></a></figure>
+  <figure><figcaption>After</figcaption><a href="/r/${r.roundId}/after.jpg"><img src="/r/${r.roundId}/after.jpg" alt="View the desktop after the round at full size"></a></figure>
 </div>
-<a class="cta" href="/">Watch it live and vote on what it does next →</a>
 </main></body></html>`
 }
 
@@ -149,6 +154,8 @@ const server = createServer(async (req, res) => {
     }
     return send(res, 200, roundPage(r, publicBase(req)), TYPES['.html'])
   }
+
+  if (p === '/api/wake') return send(res, 200, JSON.stringify({ server: '' }), 'application/json')
 
   // Static files; the page sets the anonymous viewer cookie
   const file = p === '/' ? 'index.html' : p.slice(1)

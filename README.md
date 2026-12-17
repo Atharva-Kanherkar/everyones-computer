@@ -4,6 +4,10 @@ One real computer, run by an AI, livestreamed at a public link.
 Anyone can suggest what it does next. The crowd votes. The AI does the winning
 instruction live, on screen. No signup.
 
+When viewers leave the choice open for 45 seconds, the AI invents a task using recent rounds.
+It can make local webpages, games and drawings, open them in the shared browser, and test its work.
+Press `/` to suggest, `T` for theater mode or `F` for fullscreen.
+
 ## Run it
 
 Needs Docker.
@@ -19,6 +23,8 @@ First build takes a few minutes (the shared computer image is about 3 GB).
 | Command | What it does |
 |---|---|
 | `npm run up` | Build and start (server, shared computer, proxy) |
+| `npm run check` | Type-check the server |
+| `cd apps/server && node --test test/room.test.mjs` | Test round selection and the daily limit without a model key |
 | `npm run logs` | Follow server logs (rounds, errors) |
 | `npm run down` | Stop everything |
 | `npm run reset-computer` | Throw away the shared computer and boot a clean one |

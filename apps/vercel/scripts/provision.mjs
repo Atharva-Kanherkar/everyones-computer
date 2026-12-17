@@ -40,6 +40,7 @@ const ec = (f) => path.join(repo, 'apps/vercel/sandbox', f)
 
 async function desktopFiles(sbx) {
   await sbx.writeFiles([
+    { path: '/vercel/sandbox/ec/meadow.png', content: await readFile(path.join(repo, 'apps/web/public/meadow.png')) },
     { path: '/vercel/sandbox/ec/control.py', content: await readFile(path.join(repo, 'services/sandbox/rootfs/opt/ec/control.py')) },
     { path: '/vercel/sandbox/ec/desktop-look.sh', content: await readFile(path.join(repo, 'services/sandbox/rootfs/opt/ec/desktop-look.sh')) },
     { path: '/vercel/sandbox/ec/start-desktop.sh', content: await readFile(ec('start-desktop.sh')) },

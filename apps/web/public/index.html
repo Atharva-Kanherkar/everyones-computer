@@ -3,121 +3,112 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>Everyone's Computer</title>
-  <meta name="description" content="One real computer, run by an AI, controlled by everyone. Suggest what it does next, vote, and watch it happen live. No signup.">
-  <meta name="theme-color" content="#09090f">
-  <meta property="og:title" content="Everyone's Computer">
-  <meta property="og:description" content="One real computer. Run by an AI. Controlled by everyone. No signup.">
+  <title>Everyone’s Computer</title>
+  <meta name="description" content="Watch one shared Linux desktop. Suggest a task, vote on ideas and see the AI carry out the winning one live.">
+  <meta name="theme-color" content="#fafaf7">
+  <meta property="og:title" content="Everyone’s Computer">
+  <meta property="og:description" content="One shared computer. You vote on what the AI does next.">
   <meta property="og:image" content="https://everyones-computer.vercel.app/live.jpg">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22><rect x=%223%22 y=%225%22 width=%2226%22 height=%2218%22 rx=%223%22 fill=%22%23c6ff3d%22/><rect x=%2212%22 y=%2225%22 width=%228%22 height=%223%22 rx=%221%22 fill=%22%23c6ff3d%22/></svg>">
+  <link rel="icon" href="/computer.svg">
+  <link rel="preload" href="/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header class="top">
-    <a class="brand" href="/" aria-label="Everyone's Computer">
-      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="18" rx="3"/><rect x="12" y="25" width="8" height="3" rx="1"/></svg>
-      <span>EVERYONE'S COMPUTER</span>
-    </a>
-    <div class="tagline">One real computer. Run by an AI. Controlled by everyone.</div>
-    <div class="top-right">
-      <div class="pill live-pill" title="People watching right now"><span class="dot"></span><span id="viewers">0</span><span class="watching">&nbsp;watching</span></div>
-      <button id="share" class="ghost" type="button" aria-label="Share this page">Share</button>
+  <header class="top wrap">
+    <a class="brand" href="/"><img src="/computer.svg" alt="" width="34" height="34">Everyone’s Computer</a>
+    <div class="tools">
+      <button id="help" type="button" aria-label="How it works" aria-haspopup="dialog">
+        <svg class="narrow" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.4 12 14M12 17h.01"/></svg>
+        <span>How it works</span>
+      </button>
+      <button id="share" type="button" aria-label="Share this page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10H5a1 1 0 0 0-1 1v9h16v-9a1 1 0 0 0-1-1h-3M12 14V2m-4 4 4-4 4 4"/></svg>
+        <span>Share</span>
+      </button>
     </div>
   </header>
-
-  <main class="layout">
-    <section class="stage" aria-label="Live screen">
-      <div id="monitor" class="monitor">
-        <div class="monitor-bar">
-          <span class="badge badge-live"><span class="dot"></span>LIVE</span>
-          <span id="hud-round" class="badge"></span>
-          <div class="bar-right">
-          <span class="spec">1440×900 · real Linux desktop</span>
-          <button id="fullscreen" class="icon-btn" type="button" aria-label="Full screen" title="Full screen (f)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
-          </button>
-          </div>
-        </div>
-
+  <main class="wrap">
+    <div class="room" id="room">
+      <section id="monitor" aria-label="Shared desktop">
         <div class="screen">
-          <canvas id="video" width="1440" height="900" aria-label="The shared computer's screen, live"></canvas>
-          <img id="jpeg" class="hidden" alt="The shared computer's screen, live">
-          <div id="markers" class="markers" aria-hidden="true"></div>
-
-          <div id="result" class="result hidden" role="status">
-            <div id="result-kicker" class="result-kicker"></div>
-            <div id="result-summary" class="result-summary"></div>
-            <div class="result-actions">
-              <a id="result-link" class="btn" href="#">See before / after</a>
-              <button id="result-share" class="ghost" type="button">Share this round</button>
+          <canvas id="video" width="1440" height="900" aria-label="Live view of the shared Linux desktop"></canvas>
+          <img id="jpeg" hidden alt="Live view of the shared Linux desktop">
+          <div id="markers" aria-hidden="true"></div>
+          <img id="boot" width="1440" height="900" src="/meadow.png" alt="" fetchpriority="high">
+        </div>
+        <div class="controls">
+          <div class="status"><i id="signal"></i><span id="status" role="status">Connecting</span></div>
+          <span id="audience" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span id="viewers"></span>
+          </span>
+          <span class="spacer"></span>
+          <button id="wide" aria-label="Theater mode" aria-pressed="false" title="Theater mode (T)" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/></svg>
+          </button>
+          <button id="fullscreen" aria-label="Full screen" title="Full screen (F)" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V4h6M21 9V4h-6M3 15v5h6M21 15v5h-6"/></svg>
+          </button>
+        </div>
+      </section>
+      <section class="panel" id="panel" aria-labelledby="phase-title">
+        <div class="round-meta">
+          <span id="round-name">Next round</span>
+          <span id="timing" hidden><span id="timer-label"></span><span id="countdown"></span><i id="clock"></i></span>
+        </div>
+        <h1 id="phase-title">What’s next?</h1>
+        <p id="phase-hint">Suggest a task for the AI. The idea with the most votes wins.</p>
+        <div id="voting">
+          <form id="suggest" autocomplete="off">
+            <textarea id="suggest-input" rows="2" maxlength="140" aria-labelledby="phase-title" aria-describedby="phase-hint" placeholder="Type your idea…" enterkeyhint="send"></textarea>
+            <div class="compose-bottom">
+              <span id="chars">0 / 140</span>
+              <button class="primary" type="submit" id="suggest-btn" disabled>
+                <span id="submit-text">Suggest</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>
+              </button>
             </div>
+          </form>
+          <div class="line-title">
+            <h2 id="ideas-title">Try an idea</h2>
+            <button id="shuffle" type="button" title="Shuffle ideas" aria-label="Shuffle ideas">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h2q3 0 5 3m4 6q2 3 5 3h2m-3-3 3 3-3 3M3 18h2q3 0 6-5l2-3q2-4 6-4h2m-3-3 3 3-3 3"/></svg>
+            </button>
+            <span id="vote-count"></span>
           </div>
-
-          <div id="boot" class="boot" role="status">
-            <div class="boot-inner">
-              <div class="boot-title">Tuning in<span class="blink">_</span></div>
-              <ol id="boot-lines" class="boot-lines"></ol>
-            </div>
+          <ul id="examples"></ul>
+          <ul id="suggestions" hidden></ul>
+        </div>
+        <div id="running" hidden>
+          <div class="line-title"><h2>Live activity</h2><span id="moves"></span></div>
+          <ol id="log" aria-live="polite" aria-relevant="additions"></ol>
+        </div>
+        <div id="result" hidden>
+          <p id="result-summary"></p>
+          <div class="result-actions">
+            <a id="result-link" class="primary" href="#">Before &amp; after</a>
+            <button id="result-share" type="button">Share round</button>
           </div>
         </div>
-
-        <div id="subtitle" class="subtitle" aria-live="polite">
-          <div class="sub-now"><span id="sub-label" class="tag">…</span><span id="sub-instruction">Connecting</span></div>
-          <div id="sub-step" class="sub-step"></div>
-        </div>
-      </div>
-
-      <div class="how">
-        <div><b>1</b> Suggest anything</div>
-        <div><b>2</b> Everyone votes</div>
-        <div><b>3</b> The AI does it live on a real Linux computer</div>
-      </div>
-    </section>
-
-    <aside class="panel" aria-label="Suggest and vote">
-      <div id="phase" class="card phase">
-        <div class="phase-row">
-          <div>
-            <div id="phase-label" class="phase-label">Connecting</div>
-            <div id="phase-title" class="phase-title">…</div>
-          </div>
-          <div id="countdown" class="countdown"></div>
-        </div>
-        <div class="bar"><div id="bar-fill" class="bar-fill"></div></div>
-        <div id="phase-hint" class="phase-hint"></div>
-      </div>
-
-      <form id="suggest" class="card suggest" autocomplete="off">
-        <label for="suggest-input">What should it do next?</label>
-        <div class="row">
-          <input id="suggest-input" maxlength="140" placeholder="Make a website for my cat" enterkeyhint="send">
-          <button type="submit" id="suggest-btn">Suggest</button>
-        </div>
-        <div class="meta"><span id="suggest-msg" class="muted">Press <kbd>/</kbd> to type</span><span id="chars" class="muted">0/140</span></div>
-        <div id="chips" class="chips" aria-label="Ideas"></div>
-      </form>
-
-      <div class="section-head"><h2>Vote</h2><span id="vote-count" class="muted"></span></div>
-      <ul id="suggestions" class="suggestions"></ul>
-    </aside>
-
-    <section class="log-wrap" aria-label="What the AI is doing">
-      <div class="section-head">
-        <h2>AI log</h2>
-        <span id="moves" class="muted"></span>
-      </div>
-      <ol id="log" class="log" aria-live="polite"></ol>
+      </section>
+    </div>
+    <section id="archive" aria-labelledby="past" hidden>
+      <div class="line-title"><h2 id="past">Past rounds</h2><button id="more" aria-expanded="false" type="button">Show all</button></div>
+      <ol id="history"></ol>
     </section>
   </main>
-
-  <section class="history" aria-label="Past rounds">
-    <div class="section-head"><h2>Previously on Everyone's Computer</h2></div>
-    <div id="history" class="cards"></div>
-  </section>
-
-  <footer>No signup. Be weird, not cruel: every suggestion is checked before anyone sees it.</footer>
-  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <dialog id="guide" aria-labelledby="guide-title">
+    <button id="dismiss" aria-label="Close" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    <img src="/computer.svg" alt="" width="40" height="40">
+    <h2 id="guide-title">How it works</h2>
+    <p>You’re watching one real Linux desktop shared by everyone here. An AI uses the mouse and keyboard.</p>
+    <p>Suggest a task to start the vote. Your idea gets your vote automatically. You can switch it until time runs out.</p>
+    <p>The AI tries the winning idea live. If nobody suggests a task, it invents one. Files stay on the computer between rounds.</p>
+    <p>Everyone sees your suggestions and the screen. Keep personal information out.</p>
+    <div class="shortcuts"><kbd>/</kbd> Suggest <kbd>T</kbd> Theater <kbd>F</kbd> Full screen</div>
+  </dialog>
+  <div id="toast" role="status"></div>
   <script src="/app.js" type="module"></script>
 </body>
 </html>
