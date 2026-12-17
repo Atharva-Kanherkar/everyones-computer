@@ -1,20 +1,3 @@
-# Sign-in and account pages
-.accounts.google.com
-.login.microsoftonline.com
-.appleid.apple.com
-# Payments
-.stripe.com
-.paypal.com
-.checkout.shopify.com
-# Mail and messaging (no sending from the shared computer)
-.mail.google.com
-.outlook.live.com
-.web.whatsapp.com
-.discord.com
-# Social posting
-.x.com
-.twitter.com
-.reddit.com
-.facebook.com
-.instagram.com
-# Extend from a maintained adult/malware list before launch
+# Open web by default. This list only blocks clearly illegal or abusive targets.
+# Before launch, extend from maintained lists (CSAM hash/URL lists, malware C2, known
+# DDoS-for-hire and credential-dump sites). Keep it short and specific.

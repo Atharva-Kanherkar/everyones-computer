@@ -1,9 +1,12 @@
 # services/sandbox
 
-The shared computer: Debian + XFCE desktop on a virtual display.
+The shared computer: a full Debian + XFCE desktop on a virtual display.
 
-- Apps: Firefox, LibreOffice Writer, Mousepad, GIMP, terminal
-- No accounts, no saved passwords, no mail client
-- Only network path is the egress proxy (`infra/proxy`)
-- State carries over between rounds (that is the fun), but a clean snapshot is restored
-  every 6 hours, on moderation flag, or from the admin kill switch
+- Browsers: Chromium, Firefox. Open internet.
+- Apps: LibreOffice, GIMP, Inkscape, VLC, terminal, git, Python, Node
+- Full sudo inside the machine
+- Its own identity: own email and social accounts, created for it (never the operator's)
+- No payment cards
+- Isolated from the operator's machine and keys; traffic leaves through `infra/proxy`
+- State carries over between rounds. Clean image restored on demand, on moderation
+  flag, or from the admin kill switch
