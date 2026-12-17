@@ -1,0 +1,56 @@
+name: everyones-computer
+
+services:
+  web:
+    build: ../apps/web
+    env_file: ../.env
+    ports: ["3000:3000"]
+    depends_on: [realtime]
+
+  realtime:
+    build: ../apps/realtime
+    env_file: ../.env
+    ports: ["8080:8080"]
+    depends_on: [redis, postgres, moderation]
+
+  moderation:
+    build: ../services/moderation
+    env_file: ../.env
+
+  agent:
+    build: ../services/agent
+    env_file: ../.env
+    depends_on: [sandbox, redis]
+
+  sandbox:
+    build: ../services/sandbox
+    shm_size: 1gb
+    networks: [sandbox_net]
+
+  streamer:
+    image: livekit/ingress:latest
+    env_file: ../.env
+    depends_on: [sandbox]
+    networks: [sandbox_net, default]
+
+  proxy:
+    image: ubuntu/squid:latest
+    volumes:
+      - ./proxy/squid.conf:/etc/squid/squid.conf:ro
+      - ./proxy/blocklist.txt:/etc/squid/blocklist.txt:ro
+    networks: [sandbox_net, default]
+
+  redis:
+    image: redis:7-alpine
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ec
+      POSTGRES_PASSWORD: ec
+      POSTGRES_DB: ec
+
+networks:
+  # The sandbox can only reach the proxy. No direct internet.
+  sandbox_net:
+    internal: true

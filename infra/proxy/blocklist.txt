@@ -1,0 +1,20 @@
+# Sign-in and account pages
+.accounts.google.com
+.login.microsoftonline.com
+.appleid.apple.com
+# Payments
+.stripe.com
+.paypal.com
+.checkout.shopify.com
+# Mail and messaging (no sending from the shared computer)
+.mail.google.com
+.outlook.live.com
+.web.whatsapp.com
+.discord.com
+# Social posting
+.x.com
+.twitter.com
+.reddit.com
+.facebook.com
+.instagram.com
+# Extend from a maintained adult/malware list before launch

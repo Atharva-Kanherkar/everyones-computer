@@ -1,0 +1,8 @@
+{
+  "name": "everyones-computer",
+  "private": true,
+  "packageManager": "pnpm@9.0.0",
+  "scripts": {
+    "dev": "docker compose -f infra/docker-compose.yml up --build"
+  }
+}
